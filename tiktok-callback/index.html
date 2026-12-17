@@ -14,7 +14,8 @@
     <script>
       (function () {
         var search = window.location.search || ''
-        var base = window.location.pathname.replace(/tiktok-callback\.html$/, '')
+        // بنشيل اسم المجلد نفسه عشان نوصل لجذر الموقع (سواء / أو /CONTROL/)
+        var base = window.location.pathname.replace(/tiktok-callback\/?(index\.html)?$/, '')
         window.location.replace(base + '#/tiktok-callback' + search)
       })()
     </script>
