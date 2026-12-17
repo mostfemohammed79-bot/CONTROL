@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>رجوع من تيك توك — CONTROL</title>
+    <style>
+      body { margin:0; background:#0b0b10; color:#e8e8f0; font-family:system-ui,-apple-system,"Segoe UI",Cairo,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; text-align:center }
+      p { font-size:14px; color:#9a9ab0 }
+    </style>
+  </head>
+  <body>
+    <div><p>رجوع من تيك توك… جارٍ التحويل إلى CONTROL.</p></div>
+    <script>
+      (function () {
+        var search = window.location.search || ''
+        var base = window.location.pathname.replace(/tiktok-callback\.html$/, '')
+        window.location.replace(base + '#/tiktok-callback' + search)
+      })()
+    </script>
+  </body>
+</html>
