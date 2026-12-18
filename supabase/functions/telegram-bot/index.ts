@@ -65,14 +65,14 @@ const START_TEXT = [
 /** رسالة الحد اليومي: الخطة والحد ونصيب الخطة اللي بعدها (نسخة مطابقة للواجهة). */
 function replyCapMessage(plan: string, cap: number | null): string {
   const planId = (plan || 'basic').toLowerCase()
-  const capText = cap && cap > 0 ? `${cap} رد في اليوم` : 'الحد اليومي'
+  const capText = cap && cap > 0 ? `${cap} طلب في اليوم` : 'الحد اليومي'
   if (planId === 'basic') {
-    return `وصلت لحد الردود النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 300 رد في اليوم، وMAX بتديك 1000 — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 20 طلب في اليوم، وMAX بتديك 30 — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
   if (planId === 'pro') {
-    return `وصلت لحد الردود النهاردة على خطة PRO (${capText}). خطة MAX بتديك 1000 رد في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة PRO (${capText}). خطة MAX بتديك 30 طلب في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
-  return `وصلت لحد الردود النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
+  return `وصلت لحد الطلبات النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
 }
 
 const NOT_OWNER_TEXT = 'البوت ده خاص بصاحب حساب CONTROL، ومش متاح لحسابات تانية. شكراً لتفهمك 🙏'
@@ -335,8 +335,8 @@ function cairoDay(): string {
 
 /** حد الردود اليومي للخطة، من جدول الخطط نفسه. */
 async function planReplyCap(admin: ReturnType<typeof createClient>, plan: string): Promise<number> {
-  const { data } = await admin.from('plans').select('daily_replies').eq('id', plan).maybeSingle()
-  return Number((data as { daily_replies?: number } | null)?.daily_replies ?? 30)
+  const { data } = await admin.from('plans').select('daily_requests').eq('id', plan).maybeSingle()
+  return Number((data as { daily_requests?: number } | null)?.daily_requests ?? 10)
 }
 
 async function todayNumbers(admin: ReturnType<typeof createClient>, userId: string) {
@@ -702,7 +702,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
       const left = Math.max(0, cap - numbers.replies)
       await sendMessage(
         cbChatId,
-        [`خطتك: ${planCb.toUpperCase()}`, `استخدمت النهاردة ${numbers.replies} رد من ${cap}.`, left > 0 ? `فاضلك ${left} رد لحد منتصف الليل UTC.` : 'خلص حد النهاردة، بيتجدد منتصف الليل UTC.'].join('\n'),
+        [`خطتك: ${planCb.toUpperCase()}`, `استخدمت النهاردة ${numbers.replies} من ${cap} طلب.`, left > 0 ? `فاضلك ${left} طلب لحد منتصف الليل UTC.` : 'خلص حد الطلبات النهاردة، بيتجدد منتصف الليل UTC.'].join('\n'),
         false,
         mainKeyboard(planCb, ownerCbFlag),
       )
@@ -874,8 +874,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       `خطتك: ${credit.plan.toUpperCase()}`,
-      `• حد الردود اليومي: ${cap} رد`,
-      `• استخدمت النهاردة: ${numbers.replies} من ${cap}`,
+      `• حد الطلبات اليومي: ${cap} طلب`,
+      `• استخدمت النهاردة: ${numbers.replies} من ${cap} طلب`,
       `• منشورات مجدولة قدامك: ${numbers.upcoming}`,
       isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
@@ -890,8 +890,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const left = Math.max(0, cap - numbers.replies)
     const lines = [
       `خطتك: ${credit.plan.toUpperCase()}`,
-      `استخدمت النهاردة ${numbers.replies} رد من ${cap}.`,
-      left > 0 ? `فاضلك ${left} رد لحد منتصف الليل UTC.` : 'خلص حد النهاردة، بيتجدد منتصف الليل UTC.',
+      `استخدمت النهاردة ${numbers.replies} من ${cap} طلب.`,
+      left > 0 ? `فاضلك ${left} طلب لحد منتصف الليل UTC.` : 'خلص حد الطلبات النهاردة، بيتجدد منتصف الليل UTC.',
       isOwner ? 'حسابك مالك المنتج: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
     await sendMessage(chatId, lines.join('\n'))
@@ -904,8 +904,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       `استخدامك النهاردة (${numbers.day} بتوقيت القاهرة)`,
-      `• ردود: ${numbers.replies} من ${cap}`,
-      `• المتبقي لك النهاردة: ${Math.max(0, cap - numbers.replies)} رد`,
+      `• طلبات: ${numbers.replies} من ${cap}`,
+      `• المتبقي لك النهاردة: ${Math.max(0, cap - numbers.replies)} طلب`,
       isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
     await sendMessage(chatId, lines.join('\n'))
@@ -918,8 +918,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       'أرقام النهاردة',
-      `• ردود: ${numbers.replies} من ${cap}`,
-      `• المتبقي: ${Math.max(0, cap - numbers.replies)} رد`,
+      `• طلبات: ${numbers.replies} من ${cap}`,
+      `• المتبقي: ${Math.max(0, cap - numbers.replies)} طلب`,
       `• منشورات جاية: ${numbers.upcoming}`,
       isOwner ? '• أنت مالك المنتج — الاستخدام محسوبش على رصيدك.' : '',
     ].filter((line) => line.length > 0)
@@ -991,6 +991,13 @@ Deno.serve(async (request: Request): Promise<Response> => {
         await sendMessage(chatId, 'رصيدك اليومي من الرموز خلص. بيتجدد منتصف الليل UTC.')
         return json({ ok: true })
       }
+      // كل نداء للموديل = طلب واحد من حد اليوم (نفس عدّاد الردود).
+      const { error: quotaErr } = await admin.rpc('reserve_reply_quota', { p_user_id: userId, p_requested: 1 })
+      if (quotaErr && String(quotaErr.message ?? '').includes('daily_reply_cap') && !isOwner) {
+        const capV = await planReplyCap(admin, planNow)
+        await sendMessage(chatId, replyCapMessage(planNow, capV))
+        return json({ ok: true, mode: 'request_cap', plan: planNow, cap: capV })
+      }
       const result = await callGemini(
         buildVideoPrompt(topic),
         Math.min(MAX_OUTPUT_TOKENS, Math.max(256, isOwner ? MAX_OUTPUT_TOKENS : credit.remaining)),
@@ -1030,6 +1037,13 @@ Deno.serve(async (request: Request): Promise<Response> => {
       if (!isOwner && credit.remaining < MIN_CREDIT_TO_CALL) {
         await sendMessage(chatId, 'رصيدك اليومي من الرموز خلص. بيتجدد منتصف الليل UTC.')
         return json({ ok: true })
+      }
+      // كل نداء للموديل = طلب واحد من حد اليوم (نفس عدّاد الردود).
+      const { error: quotaErr } = await admin.rpc('reserve_reply_quota', { p_user_id: userId, p_requested: 1 })
+      if (quotaErr && String(quotaErr.message ?? '').includes('daily_reply_cap') && !isOwner) {
+        const capV = await planReplyCap(admin, planNow)
+        await sendMessage(chatId, replyCapMessage(planNow, capV))
+        return json({ ok: true, mode: 'request_cap', plan: planNow, cap: capV })
       }
       const languageCode = lang.languageCode ?? detectLanguageCode(script)
       const { mp3, seconds, sampleRate } = await textToSpeechMp3(script, languageCode)
@@ -1117,10 +1131,10 @@ Deno.serve(async (request: Request): Promise<Response> => {
         const planId = String(credit.plan ?? 'basic')
         const { data: planRow } = await admin
           .from('plans')
-          .select('daily_replies')
+          .select('daily_requests')
           .eq('id', planId)
           .maybeSingle()
-        const cap = Number((planRow as { daily_replies?: number } | null)?.daily_replies ?? 0)
+        const cap = Number((planRow as { daily_requests?: number } | null)?.daily_requests ?? 0)
         await sendMessage(chatId, replyCapMessage(planId, cap))
         return json({ ok: true, mode: 'reply_cap', plan: planId, cap })
       }
