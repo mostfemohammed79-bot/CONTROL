@@ -155,7 +155,7 @@ async function sendMessage(
   text: string,
   html = false,
   keyboard?: InlineKeyboard,
-): Promise<void> {
+): Promise<boolean> {
   const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -169,7 +169,9 @@ async function sendMessage(
   if (!response.ok) {
     const body = await response.text()
     logStep('send_failed', { status: response.status, body: body.slice(0, 300) })
+    return false
   }
+  return true
 }
 
 /* ------------------------------------------------------- عدّ عربي سليم */
@@ -859,12 +861,30 @@ Deno.serve(async (request: Request): Promise<Response> => {
         armed: true,
         updated_at: new Date().toISOString(),
       })
-      if (firstTime && MODE_HINT[wanted]) {
-        await sendMessage(cbChatId, MODE_HINT[wanted], false, mainKeyboard(planCb, ownerCbFlag))
-      } else {
-        const card = menuCard(wanted, planCb, ownerCbFlag)
-        await sendMessage(cbChatId, card.text, false, card.keyboard)
+      // كل ضغطة بتطلب المدخلات. أول مرة بشرح مفصّل، وبعدها سطر قصير — بس لازم يبان.
+      const promptText = firstTime && MODE_HINT[wanted]
+        ? MODE_HINT[wanted]
+        : `الوضع: ${MODE_LABEL[wanted] ?? wanted} — ابعت دلوقتي.`
+      const prompted = await sendMessage(cbChatId, promptText, false, mainKeyboard(planCb, ownerCbFlag))
+      if (!prompted) {
+        // لو الطلب ماوصلش، التسلّح يتقفل — مفيش معالجة من غير ما البوت يطلب فعلاً.
+        await adminCb.from('telegram_state').upsert({
+          chat_id: cbChatId,
+          mode: wanted,
+          explained_modes: nextExplained,
+          armed: false,
+          updated_at: new Date().toISOString(),
+        })
+        await answerCallback(cbId, 'تعذّر إرسال الطلب، جرّب تاني')
+        return json({ ok: false, mode: 'prompt_failed' })
       }
+      await adminCb.from('telegram_state').upsert({
+        chat_id: cbChatId,
+        mode: wanted,
+        explained_modes: nextExplained,
+        armed: true,
+        updated_at: new Date().toISOString(),
+      })
       await answerCallback(cbId, 'تمام: ' + (MODE_LABEL[wanted] ?? wanted))
       return json({ ok: true, mode: 'button_mode', active: wanted, first_time: firstTime })
     }
@@ -1064,19 +1084,6 @@ Deno.serve(async (request: Request): Promise<Response> => {
   }
 
   // ردود محلية: تحية أو شكر أو «تمام» أو كلام بره شغل البوت — من غير نداء للموديل.
-  // البوابة: مفيش شغل إلا بعد اختيار زرار. أي رسالة من غير اختيار = الأزرار بس، بصفر طلبات.
-  const { data: armedRow } = await admin
-    .from('telegram_state')
-    .select('armed')
-    .eq('chat_id', chatId)
-    .maybeSingle()
-  const armed = Boolean((armedRow as { armed?: boolean } | null)?.armed)
-  if (!armed && !text.startsWith('/')) {
-    await sendWelcomePhoto(chatId, WELCOME_CAPTION, mainKeyboard(planNow, isOwner))
-    logStep('not_armed_menu', { chatId })
-    return json({ ok: true, mode: 'awaiting_choice', charged: 0 })
-  }
-
   const canned = localReply(text)
   if (canned) {
     await sendMessage(chatId, canned)
@@ -1103,6 +1110,31 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (activeMode === 'image' && !text.startsWith('/')) {
     await sendMessage(chatId, 'توليد الصور لسه مش متاح لحد ما تتفعّل الفاتورة على مزوّد الصور. اختار «رد على تعليق» من الأزرار وأنا أرد على تعليقاتك.', false, mainKeyboard(planNow, isOwner))
     return json({ ok: true, mode: 'image_unavailable' })
+  }
+
+  // البوابة الذرّية: أول رسالة بعد اختيار الزرار بتاخد «الطلب المعلّق» وبتقفله،
+  // فأي رسالة تانية (حتى لو جت في نفس اللحظة) بترجع للأزرار من غير أي نداء للموديل.
+  const { data: consumed, error: consumeError } = await admin.rpc('consume_telegram_prompt', {
+    p_chat_id: chatId,
+  })
+  const armed = !consumeError && consumed === true
+  if (!armed) {
+    if (consumeError) logStep('consume_failed', { error: consumeError.message })
+    const wantsVideo = takeCommandArg(text, ['/video', 'فيديو:', 'فيديو：', 'فيديو ']) !== null
+    const wantsVoice = takeCommandArg(text, ['/voice', 'صوت:', 'صوت：', 'صوت ']) !== null
+    const hint = wantsVideo
+      ? 'سكريبت الفيديو بيبدأ من زرار «سكريبت فيديو 🎬» تحت — اضغطه وبعدها ابعت الموضوع.'
+      : wantsVoice
+        ? 'الفويس أوفر بيبدأ من زرار «فويس أوفر 🎙️» تحت — اضغطه وبعدها ابعت النص.'
+        : null
+    if (hint) {
+      await sendMessage(chatId, hint, false, mainKeyboard(planNow, isOwner))
+      logStep('command_needs_button', { chatId })
+      return json({ ok: true, mode: 'awaiting_choice_button_hint', charged: 0 })
+    }
+    await sendWelcomePhoto(chatId, WELCOME_CAPTION, mainKeyboard(planNow, isOwner))
+    logStep('not_armed_menu', { chatId })
+    return json({ ok: true, mode: 'awaiting_choice', charged: 0 })
   }
 
   // وضع الفيديو: /video <موضوع> أو "فيديو: <موضوع>"
