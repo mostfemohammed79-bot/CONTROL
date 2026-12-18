@@ -1,7 +1,24 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
   <head>
-    <meta charset="UTF-8" />
+  <script>
+    /* launch gate: root -> /launch.html until Sunday 11:00 Cairo, signed-in users and ?app=1 skip */
+    (function () {
+      try {
+        var CUTOFF = Date.parse('2026-12-20T11:00:00+02:00');
+        if (location.pathname !== '/' || Date.now() >= CUTOFF) return;
+        if (new URLSearchParams(location.search).get('app') === '1') return;
+        try {
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i);
+            if (/^sb-.*-auth-token$/.test(k) && localStorage.getItem(k)) return;
+          }
+        } catch (e) {}
+        location.replace('/launch.html');
+      } catch (e) {}
+    })();
+  </script>
+  <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Control</title>
     <meta name="description" content="كنترول CONTROL مساحة عمل عربية لصنّاع المحتوى: تحكم في تيك توك، إدارة تعليقات تيك توك، والرد على تعليقات تيك توك بردود جاهزة، مع أفكار فيديو وسكريبتات وجدولة منشورات." />
