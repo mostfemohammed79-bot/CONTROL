@@ -117,12 +117,12 @@ type ErrorCode =
 /** رسالة الحد اليومي: الخطة والحد ونصيب الخطة اللي بعدها (نسخة مطابقة للواجهة). */
 function replyCapMessage(plan: string, cap: number | null): string {
   const planId = (plan || 'basic').toLowerCase()
-  const capText = cap && cap > 0 ? `${cap} طلب في اليوم` : 'الحد اليومي'
+  const capText = cap && cap > 0 ? `${cap >= 11 && cap <= 99 ? `${cap} طلباً` : `${cap} طلب`} في اليوم` : 'الحد اليومي'
   if (planId === 'basic') {
-    return `وصلت لحد الطلبات النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 20 طلب في اليوم، وMAX بتديك 30 — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 20 طلباً في اليوم، وMAX بتديك 30 — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
   if (planId === 'pro') {
-    return `وصلت لحد الطلبات النهاردة على خطة PRO (${capText}). خطة MAX بتديك 30 طلب في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة PRO (${capText}). خطة MAX بتديك 30 طلباً في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
   return `وصلت لحد الطلبات النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
 }
