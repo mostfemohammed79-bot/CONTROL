@@ -128,7 +128,8 @@ function normalizeArabic(input: string): string {
 
 /* ----------------------------------------------------------------- تليجرام */
 
-const BANNER_URL = 'https://mostfemohammed79-bot.github.io/CONTROL/assets/control-banner.png'
+// صورة الترحيب 1200x675 (16:9) — تليجرام بيعرضها كاملة من غير قص.
+const BANNER_URL = 'https://mostfemohammed79-bot.github.io/CONTROL/assets/control-welcome.png'
 
 /** كارت الترحيب: صورة واحدة + الكابشن + الأزرار في نفس الرسالة. */
 async function sendWelcomePhoto(chatId: number | string, caption: string, keyboard: InlineKeyboard): Promise<boolean> {
