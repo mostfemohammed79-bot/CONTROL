@@ -65,12 +65,12 @@ const START_TEXT = [
 /** رسالة الحد اليومي: الخطة والحد ونصيب الخطة اللي بعدها (نسخة مطابقة للواجهة). */
 function replyCapMessage(plan: string, cap: number | null): string {
   const planId = (plan || 'basic').toLowerCase()
-  const capText = cap && cap > 0 ? `${cap} طلب في اليوم` : 'الحد اليومي'
+  const capText = cap && cap > 0 ? `${requestsText(cap)} في اليوم` : 'الحد اليومي'
   if (planId === 'basic') {
-    return `وصلت لحد الطلبات النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 20 طلب في اليوم، وMAX بتديك 30 — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 20 طلباً في اليوم، وMAX بتديك 30 — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
   if (planId === 'pro') {
-    return `وصلت لحد الطلبات النهاردة على خطة PRO (${capText}). خطة MAX بتديك 30 طلب في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة PRO (${capText}). خطة MAX بتديك 30 طلباً في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
   return `وصلت لحد الطلبات النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
 }
@@ -152,6 +152,26 @@ async function sendMessage(
     logStep('send_failed', { status: response.status, body: body.slice(0, 300) })
   }
 }
+
+/* ------------------------------------------------------- عدّ عربي سليم */
+
+type CountForms = { one: string; two: string; few: string; many: string; other: string }
+
+const REQUEST_FORMS: CountForms = { one: 'طلب واحد', two: 'طلبان', few: 'طلبات', many: 'طلباً', other: 'طلب' }
+const REPLY_FORMS: CountForms = { one: 'رد واحد', two: 'ردان', few: 'ردود', many: 'رداً', other: 'رد' }
+
+/** 3–10 جمع، 11–99 مفرد منصوب، 100+ مفرد — نفس القاعدة في التطبيق. */
+function arabicCount(value: number, forms: CountForms): string {
+  const n = Math.abs(Math.trunc(value))
+  if (n === 1) return forms.one
+  if (n === 2) return forms.two
+  if (n >= 3 && n <= 10) return `${n} ${forms.few}`
+  if (n >= 11 && n <= 99) return `${n} ${forms.many}`
+  return `${n} ${forms.other}`
+}
+
+const requestsText = (n: number): string => arabicCount(n, REQUEST_FORMS)
+const repliesText = (n: number): string => arabicCount(n, REPLY_FORMS)
 
 const MODE_LABEL: Record<string, string> = {
   reply: 'رد على تعليق',
@@ -708,7 +728,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
       const left = Math.max(0, cap - numbers.replies)
       await sendMessage(
         cbChatId,
-        [`خطتك: ${planCb.toUpperCase()}`, `استخدمت النهاردة ${numbers.replies} من ${cap} طلب.`, left > 0 ? `فاضلك ${left} طلب لحد منتصف الليل UTC.` : 'خلص حد الطلبات النهاردة، بيتجدد منتصف الليل UTC.'].join('\n'),
+        [`خطتك: ${planCb.toUpperCase()}`, `استخدمت النهاردة ${numbers.replies} من ${requestsText(cap)}.`, left > 0 ? `فاضلك ${requestsText(left)} لحد منتصف الليل UTC.` : 'خلص حد الطلبات النهاردة، بيتجدد منتصف الليل UTC.'].join('\n'),
         false,
         mainKeyboard(planCb, ownerCbFlag),
       )
@@ -880,8 +900,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       `خطتك: ${credit.plan.toUpperCase()}`,
-      `• حد الطلبات اليومي: ${cap} طلب`,
-      `• استخدمت النهاردة: ${numbers.replies} من ${cap} طلب`,
+      `• حد الطلبات اليومي: ${requestsText(cap)}`,
+      `• استخدمت النهاردة: ${numbers.replies} من ${requestsText(cap)}`,
       `• منشورات مجدولة قدامك: ${numbers.upcoming}`,
       isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
@@ -896,8 +916,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const left = Math.max(0, cap - numbers.replies)
     const lines = [
       `خطتك: ${credit.plan.toUpperCase()}`,
-      `استخدمت النهاردة ${numbers.replies} من ${cap} طلب.`,
-      left > 0 ? `فاضلك ${left} طلب لحد منتصف الليل UTC.` : 'خلص حد الطلبات النهاردة، بيتجدد منتصف الليل UTC.',
+      `استخدمت النهاردة ${numbers.replies} من ${requestsText(cap)}.`,
+      left > 0 ? `فاضلك ${requestsText(left)} لحد منتصف الليل UTC.` : 'خلص حد الطلبات النهاردة، بيتجدد منتصف الليل UTC.',
       isOwner ? 'حسابك مالك المنتج: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
     await sendMessage(chatId, lines.join('\n'))
@@ -910,8 +930,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       `استخدامك النهاردة (${numbers.day} بتوقيت القاهرة)`,
-      `• طلبات: ${numbers.replies} من ${cap}`,
-      `• المتبقي لك النهاردة: ${Math.max(0, cap - numbers.replies)} طلب`,
+      `• طلبات: ${numbers.replies} من ${requestsText(cap)}`,
+      `• المتبقي لك النهاردة: ${requestsText(Math.max(0, cap - numbers.replies))}`,
       isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
     await sendMessage(chatId, lines.join('\n'))
@@ -924,8 +944,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       'أرقام النهاردة',
-      `• طلبات: ${numbers.replies} من ${cap}`,
-      `• المتبقي: ${Math.max(0, cap - numbers.replies)} طلب`,
+      `• طلبات: ${numbers.replies} من ${requestsText(cap)}`,
+      `• المتبقي: ${requestsText(Math.max(0, cap - numbers.replies))}`,
       `• منشورات جاية: ${numbers.upcoming}`,
       isOwner ? '• أنت مالك المنتج — الاستخدام محسوبش على رصيدك.' : '',
     ].filter((line) => line.length > 0)
