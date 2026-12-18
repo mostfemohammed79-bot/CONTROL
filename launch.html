@@ -99,7 +99,7 @@
     display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;
   }
   .cta:active{transform:scale(.985)}
-  .cta[disabled]{opacity:.65;cursor:progress}
+  .cta[disabled]{background:rgba(255,255,255,.06);color:#a9a9bf;box-shadow:none;border:1px solid rgba(255,255,255,.10);cursor:default}
   .cta.done{
     background:rgba(37,244,238,.10);color:#bff9f6;box-shadow:none;
     border:1px solid rgba(37,244,238,.35);cursor:default;
@@ -128,6 +128,7 @@
   .rows .badge{font-size:10px;font-weight:800;letter-spacing:.06em;border-radius:6px;padding:2px 6px}
   .rows .badge.max{color:#082a2a;background:var(--cyan)}
   .rows .badge.pro{color:#0f0a26;background:#b9a8ff}
+  .rows .badge.me{background:rgba(37,244,238,.14);color:#bff9f6;border:1px solid rgba(37,244,238,.4)}
   .rows li.mine{background:rgba(37,244,238,.08);border:1px solid rgba(37,244,238,.24);padding:6px 7px}
   .rows li.mine .rk{color:#bff9f6}
   .rows li.empty{color:#7e7e94;font-size:12px;padding:10px 8px;background:transparent !important}
@@ -210,11 +211,11 @@
       <div class="unit"><span class="num" id="m">00</span><span class="cap">دقيقة</span></div>
       <div class="unit"><span class="num" id="s">00</span><span class="cap">ثانية</span></div>
     </div>
-    <p class="timer-foot" id="timerFoot">بداية الأحد <b>20 ديسمبر</b>، <b>00:00</b> بتوقيت القاهرة</p>
+    <p class="timer-foot" id="timerFoot">الإطلاق بداية الأحد <b>20 ديسمبر</b> · الحجز شغال لحد <b>11:00</b> صباح الأحد</p>
     <div id="liveNote" hidden>
       <div class="thanks-live" style="display:flex;align-items:center;gap:9px;background:rgba(37,244,238,.07);border:1px solid rgba(37,244,238,.26);border-radius:14px;padding:11px 13px;font-size:13px;font-weight:600;color:#d7fbfa">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#25f4ee" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-        <span>الإطلاق بدأ. كنترول شغّال دلوقتي.</span>
+        <span id="liveNoteText">الإطلاق بدأ. الحجز شغال لحد 11:00 صباح الأحد.</span>
       </div>
     </div>
   </section>
@@ -268,7 +269,7 @@
 <h3>الحجز</h3>
 <ul>
 <li>الحجز مجاني، ومفيش أي دفع في الصفحة.</li>
-<li>الحجز متاح لحد الساعة 00:00 بتوقيت القاهرة يوم الأحد 20 ديسمبر 2026. بعد المعاد ده الحجز بيقفل تلقائي.</li>
+<li>الحجز بيفتح الساعة 11:00 بالليل بتوقيت القاهرة يوم الجمعة 18 ديسمبر 2026، ويقفل الساعة 11:00 صباح الأحد 20 ديسمبر 2026 مع افتتاح كنترول. بعد المعاد ده الحجز بيقفل تلقائي.</li>
 <li>الحجز بيتم على حسابك في كنترول، وحجز واحد بس لكل حساب، والحساب لازم يكون بريده متأكد.</li>
 <li>الحجز مش اشتراك مدفوع، ومش بيعمل أي خصم على حسابك.</li>
 </ul>
@@ -325,7 +326,10 @@
   }, window.__CONTROL_CONFIG__ || {});
   var LIVE = CONFIG.mode === "live";
 
-  var TARGET = Date.parse("2026-12-20T00:00:00+02:00");
+  // الافتتاح = 11:00 صباح الأحد 20 ديسمبر بتوقيت القاهرة، وهو نفس لحظة إغلاق الحجز.
+  // نافذة الحجز: من 11:00 بالليل الجمعة 18 ديسمبر لحد الافتتاح.
+  var WINDOW_OPEN = Date.parse("2026-12-18T23:00:00+02:00");
+  var LAUNCH_AT = Date.parse("2026-12-20T11:00:00+02:00");
   var STORE_KEY = "control_launch_reserve_v1";
 
   // بيانات المعاينة فقط — مش حجوزات حقيقية
@@ -336,14 +340,17 @@
   var dEl = el("d"), hEl = el("h"), mEl = el("m"), sEl = el("s");
   var cta = el("cta"), fine = el("fine"), overlay = el("overlay"), signin = el("signin");
   var rowsEl = el("rows"), countEl = el("countNum"), moreEl = el("boardMore");
-  var launched = false, reserved = false, busy = false, gateOpen = !LIVE, loaded = !LIVE;
+
+  var phase = null;                    // waiting | open | closed
+  var reserved = false, busy = false, loaded = !LIVE;
+  var gateOpen = !LIVE, gateError = false, ctaReplaced = false;
   var total = LIVE ? null : SAMPLE_TOTAL;
   var rows = LIVE ? [] : SAMPLE;
   var myRank = null;
 
   function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function zeroDigits() { dEl.textContent = hEl.textContent = mEl.textContent = sEl.textContent = "00"; }
 
-  /* ---------------- state ---------------- */
   function readStore() {
     try { return JSON.parse(localStorage.getItem(STORE_KEY) || "null"); } catch (e) { return null; }
   }
@@ -361,6 +368,12 @@
     else rk.textContent = "حجز #" + item.rank;
     li.appendChild(rk);
     var sp = document.createElement("span"); sp.className = "sp"; li.appendChild(sp);
+    if (!mine && LIVE && myRank && item.rank === myRank) {
+      var me = document.createElement("span");
+      me.className = "badge me";
+      me.textContent = "إنت";
+      li.appendChild(me);
+    }
     if (!mine && item.prize) {
       var b = document.createElement("span");
       b.className = "badge " + (item.prize === "MAX" ? "max" : "pro");
@@ -373,7 +386,9 @@
   function paintBoard() {
     rowsEl.innerHTML = "";
     if (!loaded) { countEl.textContent = "—"; moreEl.textContent = ""; return; }
-    if (reserved) rowsEl.appendChild(rowNode({ rank: LIVE ? myRank : null }, true));
+    if (reserved && (!LIVE || !myRank || !rows.some(function (r) { return r.rank === myRank; }))) {
+      rowsEl.appendChild(rowNode({ rank: LIVE ? myRank : null }, true));
+    }
     rows.forEach(function (r) { rowsEl.appendChild(rowNode(r, false)); });
     if (!rows.length && !reserved) {
       var li = document.createElement("li");
@@ -387,52 +402,88 @@
     moreEl.textContent = rest > 0 ? "و" + rest + " حجز كمان" : "";
   }
 
-  function paintGateClosed(label, note) {
-    gateOpen = false;
-    cta.setAttribute("disabled", "disabled");
-    cta.innerHTML = "<span>" + label + "</span>";
-    fine.classList.remove("ok");
-    fine.textContent = note;
-  }
-
+  /* ---------------- button ---------------- */
   function paintReserved() {
+    if (ctaReplaced) return;
     cta.classList.add("done");
     cta.removeAttribute("disabled");
     cta.setAttribute("aria-disabled", "true");
     cta.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span>محجوز</span>';
     fine.classList.remove("err");
     fine.classList.add("ok");
-    if (!launched) fine.textContent = "شكرًا لدعمك كنترول! حجزك اتسجّل";
-  }
-
-  function paintLaunched() {
-    if (launched) return;
-    launched = true;
-    el("pillText").textContent = "اتفتح";
-    el("headline").innerHTML = 'كنترول <span class="grad">اتفتح</span>';
-    el("sub").textContent = "الحجز على الجوائز خلص. كنترول شغّال دلوقتي.";
-    el("timerLabel").textContent = "الإطلاق بدأ";
-    el("timer").hidden = true;
-    el("timerFoot").hidden = true;
-    el("liveNote").hidden = false;
-    if (!reserved) {
-      cta.outerHTML = '<a class="cta" href="' + CONFIG.appUrl + '" target="_blank" rel="noopener"><span>افتح كنترول</span></a>';
-      fine.classList.remove("err");
-      fine.textContent = "من غير دفع.";
-    } else {
+    if (phase === "closed") {
       fine.innerHTML = 'شكرًا لدعمك كنترول! حجزك اتسجّل · <a href="' + CONFIG.appUrl + '" target="_blank" rel="noopener">افتح كنترول</a>';
+    } else {
+      fine.textContent = "شكرًا لدعمك كنترول! حجزك اتسجّل";
     }
   }
 
-  /* ---------------- countdown ---------------- */
-  function tick() {
-    var diff = TARGET - Date.now();
-    if (diff <= 0) {
-      dEl.textContent = hEl.textContent = mEl.textContent = sEl.textContent = "00";
-      paintLaunched();
+  function paintIdleButton() {
+    if (reserved || ctaReplaced) return;
+    if (phase === "waiting") {
+      cta.setAttribute("disabled", "disabled");
+      cta.innerHTML = "<span>الحجز يفتح 11:00 بالليل</span>";
+      fine.classList.remove("err");
+      fine.textContent = gateError ? "جرّب تحديث الصفحة." : "استنى 11:00 بالليل.";
       return;
     }
-    var t = Math.floor(diff / 1000);
+    if (phase === "closed") {
+      cta.outerHTML = '<a class="cta" href="' + CONFIG.appUrl + '" target="_blank" rel="noopener"><span>افتح كنترول</span></a>';
+      ctaReplaced = true;
+      fine.classList.remove("err");
+      fine.textContent = "من غير دفع.";
+      return;
+    }
+    if (gateOpen) {
+      cta.removeAttribute("disabled");
+      cta.innerHTML = "<span>احجز مكانك</span>";
+      fine.classList.remove("err");
+      fine.textContent = "من غير دفع.";
+      return;
+    }
+    cta.setAttribute("disabled", "disabled");
+    cta.innerHTML = "<span>الحجز لسه مفتحش</span>";
+    fine.classList.remove("err");
+    fine.textContent = gateError ? "جرّب تحديث الصفحة." : "استنى الافتتاح.";
+  }
+
+  /* ---------------- phases ---------------- */
+  function setPhase(p) {
+    if (phase === p) return;
+    phase = p;
+    if (p === "waiting") {
+      el("pillText").textContent = "الحجز يفتح 11:00";
+      el("headline").innerHTML = 'كنترول <span class="grad">بيفتح</span> الأحد';
+      el("sub").textContent = "الحجز يفتح النهاردة 11:00 بالليل بتوقيت القاهرة. أول واحد يحجز ياخد MAX، والتاني PRO.";
+      el("timerLabel").textContent = "فاضل على الافتتاح";
+      el("timerFoot").innerHTML = "الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة · الحجز يفتح <b>11:00</b> بالليل";
+      el("timer").hidden = false;
+      el("liveNote").hidden = true;
+    } else if (p === "open") {
+      el("pillText").textContent = "الحجز شغال";
+      el("headline").innerHTML = 'كنترول <span class="grad">بيفتح</span> الأحد';
+      el("sub").textContent = "الحجز شغال لحد الافتتاح. أول واحد يحجز ياخد MAX، والتاني PRO.";
+      el("timerLabel").textContent = "فاضل على الافتتاح";
+      el("timerFoot").innerHTML = "الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة";
+      el("timer").hidden = false;
+      el("liveNote").hidden = true;
+    } else {
+      el("pillText").textContent = "اتفتح";
+      el("headline").innerHTML = 'كنترول <span class="grad">اتفتح</span>';
+      el("sub").textContent = "الحجز قفل. دي القائمة النهائية للحجز.";
+      el("timer").hidden = true;
+      el("timerFoot").hidden = true;
+      el("liveNote").hidden = false;
+      el("liveNoteText").textContent = "شكرًا لكل اللي حجز.";
+    }
+    if (reserved) paintReserved(); else paintIdleButton();
+  }
+
+  function tick() {
+    var now = Date.now(), t;
+    if (now >= LAUNCH_AT) { zeroDigits(); setPhase("closed"); return; }
+    setPhase(now >= WINDOW_OPEN ? "open" : "waiting");
+    t = Math.floor((LAUNCH_AT - now) / 1000);
     dEl.textContent = pad(Math.floor(t / 86400));
     hEl.textContent = pad(Math.floor(t % 86400 / 3600));
     mEl.textContent = pad(Math.floor(t % 3600 / 60));
@@ -476,10 +527,6 @@
     });
   }
 
-  function zeroDigits() {
-    dEl.textContent = hEl.textContent = mEl.textContent = sEl.textContent = "00";
-  }
-
   function refreshBoard() {
     rpc("launch_count", {}).then(function (n) {
       total = Number(n) || 0; paintBoard();
@@ -491,32 +538,27 @@
     }).catch(function () { loaded = true; paintBoard(); });
   }
 
-  function loadLive() {
+  function loadState() {
     rpc("launch_state", {}).then(function (list) {
       var s = list && list[0];
       if (!s) return;
-      if (s.closes_at) TARGET = Date.parse(s.closes_at);
+      if (s.closes_at) LAUNCH_AT = Date.parse(s.closes_at);
       total = Number(s.total) || 0;
-      if (s.enabled === false) {
-        paintGateClosed("الحجز لسه مفتحش", "استنى الإعلان.");
-      } else if (!launched) {
-        gateOpen = true;
-        cta.removeAttribute("disabled");
-      }
-      if (Date.now() >= TARGET) { zeroDigits(); paintLaunched(); }
+      gateOpen = s.enabled === true;
+      gateError = false;
+      tick();
+      paintIdleButton();
       paintBoard();
     }).catch(function () {
-      if (!launched) {
-        paintGateClosed("الحجز مش متاح دلوقتي", "جرّب تحديث الصفحة.");
-        var b = document.querySelector(".board");
-        if (b) b.hidden = true;
-      }
+      gateError = true;
+      gateOpen = false;
+      paintIdleButton();
     });
-    rpc("launch_board", { p_limit: CONFIG.boardLimit }).then(function (list) {
-      rows = (list || []).map(function (r) { return { rank: r.rank_no, prize: r.prize }; });
-      loaded = true;
-      paintBoard();
-    }).catch(function () { loaded = true; paintBoard(); });
+  }
+
+  function loadLive() {
+    loadState();
+    refreshBoard();
     var s = session();
     if (!s) return;
     rpc("launch_me", {}, s.access_token).then(function (list) {
@@ -568,23 +610,11 @@
       busy = false;
       cta.removeAttribute("disabled");
       var code = err && err.code;
-      if (code === "launch_closed") { paintLaunched(); return; }
-      if (code === "launch_disabled") {
-        gateOpen = false;
-        cta.setAttribute("disabled", "disabled");
-        cta.innerHTML = "<span>الحجز لسه مفتحش</span>";
-        fine.classList.remove("ok");
-        fine.textContent = "استنى الإعلان.";
-        return;
-      }
-      if (code === "email_not_confirmed") {
-        showError("فعّل إيميلك الأول من الرسالة اللي وصلتك، وبعدين احجز.");
-        return;
-      }
-      if (code === "account_blocked") {
-        showError("الحساب ده مش متاح للحجز.");
-        return;
-      }
+      if (code === "launch_closed") { setPhase("closed"); return; }
+      if (code === "launch_disabled") { gateOpen = false; paintIdleButton(); return; }
+      if (code === "launch_not_open") { gateOpen = false; paintIdleButton(); return; }
+      if (code === "email_not_confirmed") { showError("فعّل إيميلك الأول من الرسالة اللي وصلتك، وبعدين احجز."); return; }
+      if (code === "account_blocked") { showError("الحساب ده مش متاح للحجز."); return; }
       if (code === "not_authenticated" || (err && (err.status === 401 || err.status === 403))) {
         signin.hidden = false;
         el("signinGo").focus();
@@ -596,7 +626,7 @@
   }
 
   function reserve() {
-    if (reserved || launched || busy || !gateOpen) return;
+    if (reserved || phase !== "open" || busy || !gateOpen) return;
     if (LIVE) reserveLive(); else reservePreview();
   }
 
@@ -627,26 +657,22 @@
   if (!LIVE) {
     el("sampleTag").hidden = false;
     el("boardNote").hidden = false;
-    if (readStore()) { reserved = true; total += 1; paintReserved(); }
+    if (readStore()) { reserved = true; total += 1; }
   } else {
     el("sampleTag").hidden = true;
     el("boardNote").hidden = true;
   }
   paintBoard();
-
-  if (Date.now() >= TARGET) {
-    zeroDigits();
-    paintLaunched();
-  } else {
-    tick();
-    setInterval(tick, 250);
-  }
+  tick();
+  setInterval(tick, 500);
 
   if (LIVE) {
     if (cta && cta.tagName === "BUTTON") cta.setAttribute("disabled", "disabled");
     loadLive();
+    setInterval(loadState, 60000);
   }
 })();
+
 </script>
 </body>
 </html>
