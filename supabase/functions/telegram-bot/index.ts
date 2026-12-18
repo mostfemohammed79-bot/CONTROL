@@ -128,7 +128,15 @@ function normalizeArabic(input: string): string {
 
 /* ----------------------------------------------------------------- تليجرام */
 
-async function sendMessage(chatId: number | string, text: string, html = false): Promise<void> {
+type InlineButton = { text: string; callback_data: string }
+type InlineKeyboard = { inline_keyboard: InlineButton[][] }
+
+async function sendMessage(
+  chatId: number | string,
+  text: string,
+  html = false,
+  keyboard?: InlineKeyboard,
+): Promise<void> {
   const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -136,11 +144,66 @@ async function sendMessage(chatId: number | string, text: string, html = false):
       chat_id: chatId,
       text,
       ...(html ? { parse_mode: 'HTML', link_preview_options: { is_disabled: true } } : {}),
+      ...(keyboard ? { reply_markup: keyboard } : {}),
     }),
   })
   if (!response.ok) {
     const body = await response.text()
     logStep('send_failed', { status: response.status, body: body.slice(0, 300) })
+  }
+}
+
+const MODE_LABEL: Record<string, string> = {
+  reply: 'رد على تعليق',
+  video: 'سكريبت فيديو',
+  image: 'صورة',
+}
+
+const MENU_TEXT_INTRO = 'اختار من الأزرار اللي تحت، وبعدها ابعت رسالتك على طول.'
+
+function planAllows(plan: string, feature: 'image' | 'video', isOwner: boolean): boolean {
+  if (isOwner) return true
+  if (feature === 'image') return plan === 'pro' || plan === 'max'
+  return plan === 'max'
+}
+
+function mainKeyboard(plan: string, isOwner: boolean): InlineKeyboard {
+  const imageOk = planAllows(plan, 'image', isOwner)
+  const videoOk = planAllows(plan, 'video', isOwner)
+  return {
+    inline_keyboard: [
+      [
+        { text: 'رد على تعليق 💬', callback_data: 'mode:reply' },
+        { text: videoOk ? 'سكريبت فيديو 🎬' : 'سكريبت فيديو 🔒', callback_data: 'mode:video' },
+      ],
+      [
+        { text: imageOk ? 'صورة 🖼️' : 'صورة 🔒', callback_data: 'mode:image' },
+        { text: 'رصيدي 📊', callback_data: 'show:balance' },
+      ],
+      [{ text: 'قواعدي 📌', callback_data: 'show:rules' }],
+    ],
+  }
+}
+
+function menuCard(mode: string | null, plan: string, isOwner: boolean): { text: string; keyboard: InlineKeyboard } {
+  const active = mode && MODE_LABEL[mode] ? MODE_LABEL[mode] : 'مفيش وضع مختار'
+  const line =
+    mode && MODE_LABEL[mode]
+      ? `الوضع الحالي: ${active} — ابعت رسالتك وأنا أنفذها.`
+      : 'اختار وضع من الأزرار تحت.'
+  const planLine = `خطتك: ${plan.toUpperCase()}${isOwner ? ' · مالك المنتج' : ''}`
+  return { text: [line, planLine, '', MENU_TEXT_INTRO].join('\n'), keyboard: mainKeyboard(plan, isOwner) }
+}
+
+async function answerCallback(callbackId: string, text: string): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callback_query_id: callbackId, text: text.slice(0, 190) }),
+    })
+  } catch {
+    // الإجابة على الكولباك ميزة تجميلية؛ فشلها مايوقفش الرد.
   }
 }
 
@@ -150,62 +213,24 @@ function escapeHtml(text: string): string {
 
 /* ------------------------------------------------------------------- Gemini */
 
-function buildRepliesPrompt(comment: string, topic: string, count: number, classify: boolean): string {
-  const angles =
+/**
+ * مطالبة قصيرة مخصوصة للردود: كل اللي الموديل محتاجه عشان يرد على تعليق.
+ * الهدف: أقل توكنات إدخال ممكنة.
+ */
+function buildRepliesPrompt(comment: string, topic: string, count: number, _classify: boolean): string {
+  const head =
     count === 1
-      ? ['- رد واحد بس: يتعامل مع التعليق نفسه مباشرة، بلا لف ولا مقدمة.']
-      : [
-          '- كل رد يخص التعليق نفسه. لو التعليق سؤال، أول رد يجاوب على السؤال مباشرة قبل أي حاجة.',
-          '- الزوايا مختلفة تماماً: الأول يجاوب أو يطمئن، والثاني عملي فيه خطوة أو نصيحة محددة، والثالث يفتح حواراً بسؤال للمتابع، وباقي الردود زوايا جديدة مختلفة عن كل اللي قبلها.',
-        ]
-  const exampleLines = Array.from(
-    { length: Math.min(count, 10) },
-    (_, index) => `${index + 1}) نص الرد ${index + 1}`,
-  )
+      ? 'اكتب رد واحد على تعليق تيك توك ده.'
+      : `اكتب ${count} ردود مختلفة على تعليق تيك توك ده، كل رد في سطر مرقّم.`
   return [
-    'أنت كاتب ردود محترف لصانع محتوى مصري على تيك توك.',
-    count === 1
-      ? 'اقرأ تعليق المتابع واكتب رداً واحداً: جملة واحدة أو جملتين على الأكثر، أقل من 100 حرف، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.'
-      : `اقرأ تعليق المتابع واكتب ${count} ردود قصيرة جداً، كل رد أقل من 120 حرفاً، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.`,
-    'قواعد صارمة:',
-    '- ممنوع أي مقدمة أو إعادة صياغة لسؤال المتابع أو شرح لما ستفعله. ابدأ بالرد نفسه.',
-    '- ممنوع عرض مساعدة إضافية أو سؤال «عايز حاجة تانية؟».',
-    '- لو تقدر ترد بجملة واحدة، رد بجملة واحدة.',
-    ...angles,
-    '- لو التعليق شتيمة أو استفزاز: ارد بهدوء وذكاء، بلا إهانة وبلا تصعيد وبلا سخرية، ومتعتذرش من غير سبب.',
-    '- لو التعليق مدح: اشكر باختصار من غير تذلل ولا مبالغة.',
-    '- لو التعليق سؤال: جاوب على السؤال نفسه بمعلومة محددة.',
-    '- ممنوع المدح أو الترحيب إلا لو التعليق نفسه مدح، وممنوع أن يبدأ أكثر من رد واحد بعبارة مدح.',
-    '- لا تكرر أي كلمة أو عبارة بين الردود، ولا تكرر كلمة مرتين داخل الرد الواحد.',
-    '- لا تستخدم فصحى ولا عبارات آلية مثل: شكراً لاهتمامك، يسعدني، يمكنك، نورتني.',
-    '- اكتب كأن صاحب الحساب يرد بنفسه، بلا هاشتاجات، وبإيموجي واحد كحد أقصى في رد واحد فقط.',
-    topic
-      ? 'موضوع الفيديو: "' + topic + '". ابنِ الردود على هذا الموضوع، ولا تخترع تفاصيل عنه غير مذكورة.'
-      : 'لا تعرف موضوع الفيديو، فلا تخترع تفاصيل محددة عنه (لا أنواع ولا أدوات ولا خطوات) واجعل الردود عامة وآمنة.',
-    classify ? 'قبل الردود، صنّف التعليق في سطر منفصل بالشكل: النوع: مدح | سؤال | شتيمة | غير ذلك' : '',
-    count === 1
-      ? 'أخرج سطراً واحداً فقط بهذا الشكل، بلا أي كلام قبله أو بعده (ماعدا سطر النوع لو طُلب):'
-      : `أخرج ${count} أسطر مرقّمة فقط بهذا الشكل، بلا أي كلام قبلها أو بعدها (ماعدا سطر النوع لو طُلب):`,
-    ...exampleLines,
-    'التعليق: "' + comment + '"',
+    head,
+    'عامية مصرية، كل رد أقل من 100 حرف (جملة أو جملتين)، ابدأ بالرد نفسه من غير مقدمة ولا إعادة صياغة للسؤال، ولو التعليق سؤال جاوب عليه، ولو مدح اشكر باختصار، ولو شتيمة ارد بهدوء.',
+    topic ? `موضوع الفيديو: ${topic}` : '',
+    'الشكل: 1) الرد',
+    `التعليق: "${comment}"`,
   ]
     .filter((line) => line.length > 0)
     .join('\n')
-}
-
-function extractText(payload: Record<string, unknown>): string {
-  const steps = Array.isArray(payload.steps) ? (payload.steps as Array<Record<string, unknown>>) : []
-  const parts: string[] = []
-
-  for (const step of steps) {
-    if (step?.type !== 'model_output') continue
-    const content = Array.isArray(step.content) ? (step.content as Array<Record<string, unknown>>) : []
-    for (const block of content) {
-      if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text)
-    }
-  }
-
-  return parts.join('\n').trim()
 }
 
 async function callGemini(prompt: string, maxOutputTokens: number): Promise<{ text: string; tokens: number }> {
@@ -642,6 +667,90 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true })
   }
 
+  // أزرار الإنلاين: اختيار الوضع، الرصيد، القواعد — كلها محليًا بدون أي نداء للموديل.
+  const callback = update.callback_query as Record<string, unknown> | undefined
+  if (callback) {
+    const cbId = String(callback.id ?? '')
+    const cbFrom = (callback.from ?? {}) as Record<string, unknown>
+    const cbMessage = (callback.message ?? {}) as Record<string, unknown>
+    const cbChat = (cbMessage.chat ?? {}) as Record<string, unknown>
+    const cbChatId = cbChat.id as number | undefined
+    const cbUserId = cbFrom.id as number | undefined
+    const data = String(callback.data ?? '')
+    if (!cbChatId || !cbUserId) return json({ ok: true })
+
+    const adminCb = createClient(SUPABASE_URL, SERVICE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
+    const { data: ownerCb } = await adminCb.from('telegram_owner').select('*').eq('id', 1).maybeSingle()
+    if (!ownerCb || Number((ownerCb as { telegram_user_id: number }).telegram_user_id) !== Number(cbUserId)) {
+      await answerCallback(cbId, 'البوت ده لصاحب الحساب بس.')
+      return json({ ok: true })
+    }
+    const ownerUserId = (ownerCb as { control_user_id: string }).control_user_id
+    const creditCb = await readCredit(adminCb, ownerUserId)
+    const planCb = creditCb.plan
+    const { data: profileCb } = await adminCb.from('profiles').select('email').eq('id', ownerUserId).maybeSingle()
+    const { data: adminRowCb } = profileCb?.email
+      ? await adminCb.from('app_admins').select('role').eq('email', String(profileCb.email)).maybeSingle()
+      : { data: null }
+    const ownerCbFlag = (adminRowCb as { role?: string } | null)?.role === 'owner'
+
+    if (data === 'show:balance') {
+      const numbers = await todayNumbers(adminCb, ownerUserId)
+      const cap = await planReplyCap(adminCb, planCb)
+      const left = Math.max(0, cap - numbers.replies)
+      await sendMessage(
+        cbChatId,
+        [`خطتك: ${planCb.toUpperCase()}`, `استخدمت النهاردة ${numbers.replies} رد من ${cap}.`, left > 0 ? `فاضلك ${left} رد لحد منتصف الليل UTC.` : 'خلص حد النهاردة، بيتجدد منتصف الليل UTC.'].join('\n'),
+        false,
+        mainKeyboard(planCb, ownerCbFlag),
+      )
+      await answerCallback(cbId, 'ده رصيدك')
+      return json({ ok: true, mode: 'button_balance' })
+    }
+
+    if (data === 'show:rules') {
+      const { data: ruleRows } = await adminCb.from('reply_rules').select('keyword').eq('user_id', ownerUserId).order('created_at', { ascending: true })
+      const keywords = ((ruleRows ?? []) as Array<{ keyword: string }>).map((r) => r.keyword)
+      await sendMessage(
+        cbChatId,
+        keywords.length ? `قواعدك المحفوظة (${keywords.length}):\n${keywords.map((k) => `• ${k}`).join('\n')}` : 'مفيش قواعد محفوظة لسه. ضيفها من شاشة الردود في CONTROL.',
+        false,
+        mainKeyboard(planCb, ownerCbFlag),
+      )
+      await answerCallback(cbId, 'قواعدك')
+      return json({ ok: true, mode: 'button_rules' })
+    }
+
+    if (data.startsWith('mode:')) {
+      const wanted = data.slice(5)
+      if (wanted === 'image' && !planAllows(planCb, 'image', ownerCbFlag)) {
+        await answerCallback(cbId, 'الصور في PRO وMAX بس')
+        await sendMessage(cbChatId, 'توليد الصور متاح في خطتي PRO وMAX. خطتك الحالية ' + planCb.toUpperCase() + ' — الترقية من صفحة «خطط وترقية» في CONTROL.', false, mainKeyboard(planCb, ownerCbFlag))
+        return json({ ok: true, mode: 'image_plan_blocked', plan: planCb })
+      }
+      if (wanted === 'video' && !planAllows(planCb, 'video', ownerCbFlag)) {
+        await answerCallback(cbId, 'سكريبت الفيديو في MAX بس')
+        await sendMessage(cbChatId, 'سكريبت الفيديو متاح في خطة MAX. خطتك الحالية ' + planCb.toUpperCase() + ' — الترقية من صفحة «خطط وترقية» في CONTROL.', false, mainKeyboard(planCb, ownerCbFlag))
+        return json({ ok: true, mode: 'video_plan_blocked', plan: planCb })
+      }
+      if (wanted === 'image') {
+        await answerCallback(cbId, 'الصور لسه مش متاحة')
+        await sendMessage(cbChatId, 'توليد الصور لسه مش متاح: محتاج تفعيل الفاتورة على مزوّد الصور (مفيش طبقة مجانية للموديل). مش هحطلك زرار بيوعد بحاجة مش شغالة.', false, mainKeyboard(planCb, ownerCbFlag))
+        return json({ ok: true, mode: 'image_unavailable', plan: planCb })
+      }
+      await adminCb.from('telegram_state').upsert({ chat_id: cbChatId, mode: wanted, updated_at: new Date().toISOString() })
+      const card = menuCard(wanted, planCb, ownerCbFlag)
+      await sendMessage(cbChatId, card.text, false, card.keyboard)
+      await answerCallback(cbId, 'تمام: ' + (MODE_LABEL[wanted] ?? wanted))
+      return json({ ok: true, mode: 'button_mode', active: wanted })
+    }
+
+    await answerCallback(cbId, 'مش فاهم الزرار ده')
+    return json({ ok: true })
+  }
+
   const message = (update.message ?? update.edited_message) as Record<string, unknown> | undefined
   if (!message) return json({ ok: true })
 
@@ -710,24 +819,18 @@ Deno.serve(async (request: Request): Promise<Response> => {
     ? await admin.from('app_admins').select('role').eq('email', ownerProfile.email).maybeSingle()
     : { data: null }
   const isOwner = (adminRow as { role?: string } | null)?.role === 'owner'
+  const planNow = (await readCredit(admin, userId)).plan
   const rawText = typeof message.text === 'string' ? message.text : typeof message.caption === 'string' ? message.caption : ''
   const text = rawText.trim()
-
-  if (!text || text === '/start' || text.startsWith('/start@')) {
-    if (isOwner) {
-      const greeting = [
-        `أهلاً يا مالك CONTROL 👑 — إنت مش عميل، حسابك مربوط: ${ownerProfile?.email ?? 'CONTROL'}`,
-        'استخدامك مفيش عليه خصم رصيد، والأوامر تحت للقراءة بس.',
-        '',
-      ].join('\n')
-      await sendMessage(chatId, greeting + START_TEXT)
-      return json({ ok: true })
-    }
-    await sendMessage(chatId, START_TEXT)
-    return json({ ok: true })
-  }
-
   const lowerText = text.toLowerCase()
+  const isCommandEarly = (name: string) => lowerText === name || lowerText.startsWith(`${name}@`)
+
+  if (!text || text === '/start' || text.startsWith('/start@') || isCommandEarly('/menu')) {
+    const { data: stateRow } = await admin.from('telegram_state').select('mode').eq('chat_id', chatId).maybeSingle()
+    const card = menuCard((stateRow as { mode?: string } | null)?.mode ?? null, planNow, isOwner)
+    await sendMessage(chatId, card.text, false, card.keyboard)
+    return json({ ok: true, mode: 'menu' })
+  }
 
   if (lowerText === '/help' || lowerText.startsWith('/help@')) {
     await sendMessage(chatId, START_TEXT)
@@ -840,8 +943,6 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true })
   }
 
-  const planNow = (await readCredit(admin, userId)).plan
-
   // ردود محلية: تحية أو شكر أو «تمام» أو كلام بره شغل البوت — من غير نداء للموديل.
   const canned = localReply(text)
   if (canned) {
@@ -864,8 +965,15 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true, mode: 'image_unavailable', plan: planNow })
   }
 
+  const { data: modeRow } = await admin.from('telegram_state').select('mode').eq('chat_id', chatId).maybeSingle()
+  const activeMode = (modeRow as { mode?: string } | null)?.mode ?? 'reply'
+  if (activeMode === 'image' && !text.startsWith('/')) {
+    await sendMessage(chatId, 'توليد الصور لسه مش متاح لحد ما تتفعّل الفاتورة على مزوّد الصور. اختار «رد على تعليق» من الأزرار وأنا أرد على تعليقاتك.', false, mainKeyboard(planNow, isOwner))
+    return json({ ok: true, mode: 'image_unavailable' })
+  }
+
   // وضع الفيديو: /video <موضوع> أو "فيديو: <موضوع>"
-  const videoArg = takeCommandArg(text, ['/video', 'فيديو:', 'فيديو：', 'فيديو '])
+  const videoArg = takeCommandArg(text, ['/video', 'فيديو:', 'فيديو：', 'فيديو ']) ?? (activeMode === 'video' ? text : null)
   if (videoArg !== null) {
     // باكدج الفيديو في خطة MAX بس (والمالك مستثنى).
     if (!isOwner && planNow !== 'max') {
@@ -1044,8 +1152,10 @@ Deno.serve(async (request: Request): Promise<Response> => {
 
     const remaining = isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - nextUsed)
     // الرد بيوصل لوحده: من غير هيدر ولا أرقام ولا كلام عن الخطة أو الرصيد.
-    for (const reply of replies) {
-      await sendMessage(chatId, escapeHtml(reply))
+    // الكيبورد بيرجع مع آخر رد عشان الخطوة اللي بعدها تبقى ضغطة واحدة.
+    for (let i = 0; i < replies.length; i += 1) {
+      const last = i === replies.length - 1
+      await sendMessage(chatId, escapeHtml(replies[i]), false, last ? mainKeyboard(planNow, isOwner) : undefined)
     }
 
     logStep('ok', { userId, plan, granted, tokens: result.tokens, charged: isOwner ? 0 : result.tokens, is_owner: isOwner, remaining, kind: split.kind, replies })
