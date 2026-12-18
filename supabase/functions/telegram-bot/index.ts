@@ -55,10 +55,23 @@ const START_TEXT = [
   'ولو عايز تحدد اللغة: /voice لغة: الإنجليزية ثم النص.',
   'مثال: /voice أهلاً بيك في كنترول، النهاردة هنتكلم عن أول فيديو ليك.',
   '',
-  '/help للشرح، و/rules تشوف قواعد الردود المحفوظة.',
+  '/balance (أو /رصيد) تشوف حدك اليومي، و/rules قواعد الردود المحفوظة.',
   '',
   'حساب المالك: /whoami و/account و/plan و/usage و/today — قراءة فقط، ومن غير خصم رصيد.',
 ].join('\n')
+
+/** رسالة الحد اليومي: الخطة والحد ونصيب الخطة اللي بعدها (نسخة مطابقة للواجهة). */
+function replyCapMessage(plan: string, cap: number | null): string {
+  const planId = (plan || 'basic').toLowerCase()
+  const capText = cap && cap > 0 ? `${cap} رد في اليوم` : 'الحد اليومي'
+  if (planId === 'basic') {
+    return `وصلت لحد الردود النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 300 رد في اليوم، وMAX بتديك 1000 — الترقية من صفحة «خطط وترقية» في CONTROL.`
+  }
+  if (planId === 'pro') {
+    return `وصلت لحد الردود النهاردة على خطة PRO (${capText}). خطة MAX بتديك 1000 رد في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
+  }
+  return `وصلت لحد الردود النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
+}
 
 const NOT_OWNER_TEXT = 'البوت ده خاص بصاحب حساب CONTROL، ومش متاح لحسابات تانية. شكراً لتفهمك 🙏'
 
@@ -288,6 +301,12 @@ async function chargeTokens(
 /** تاريخ اليوم بتوقيت القاهرة بصيغة YYYY-MM-DD. */
 function cairoDay(): string {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
+}
+
+/** حد الردود اليومي للخطة، من جدول الخطط نفسه. */
+async function planReplyCap(admin: ReturnType<typeof createClient>, plan: string): Promise<number> {
+  const { data } = await admin.from('plans').select('daily_replies').eq('id', plan).maybeSingle()
+  return Number((data as { daily_replies?: number } | null)?.daily_replies ?? 30)
 }
 
 async function todayNumbers(admin: ReturnType<typeof createClient>, userId: string) {
@@ -697,10 +716,11 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (isCommand('/plan')) {
     const credit = await readCredit(admin, userId)
     const numbers = await todayNumbers(admin, userId)
+    const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       `خطتك: ${credit.plan.toUpperCase()}`,
-      `• رموز يومية: ${credit.daily_tokens}`,
-      `• الردود المستخدمة النهاردة: ${numbers.replies}`,
+      `• حد الردود اليومي: ${cap} رد`,
+      `• استخدمت النهاردة: ${numbers.replies} من ${cap}`,
       `• منشورات مجدولة قدامك: ${numbers.upcoming}`,
       isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
@@ -708,17 +728,30 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true, mode: 'plan', plan: credit.plan, is_owner: isOwner })
   }
 
+  if (isCommand('/balance') || isCommand('/رصيد')) {
+    const credit = await readCredit(admin, userId)
+    const numbers = await todayNumbers(admin, userId)
+    const cap = await planReplyCap(admin, credit.plan)
+    const left = Math.max(0, cap - numbers.replies)
+    const lines = [
+      `خطتك: ${credit.plan.toUpperCase()}`,
+      `استخدمت النهاردة ${numbers.replies} رد من ${cap}.`,
+      left > 0 ? `فاضلك ${left} رد لحد منتصف الليل UTC.` : 'خلص حد النهاردة، بيتجدد منتصف الليل UTC.',
+      isOwner ? 'حسابك مالك المنتج: مفيش خصم رصيد على استخدامك.' : '',
+    ].filter((line) => line.length > 0)
+    await sendMessage(chatId, lines.join('\n'))
+    return json({ ok: true, mode: 'balance', plan: credit.plan, used: numbers.replies, cap, is_owner: isOwner })
+  }
+
   if (isCommand('/usage')) {
     const credit = await readCredit(admin, userId)
     const numbers = await todayNumbers(admin, userId)
-    const remaining = isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - credit.used_today)
-    const used = isOwner ? 0 : credit.used_today
+    const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       `استخدامك النهاردة (${numbers.day} بتوقيت القاهرة)`,
-      `• رموز مستخدمة: ${used} من ${credit.daily_tokens}`,
-      `• الرصيد المتبقي: ${remaining}`,
-      `• ردود النهاردة: ${numbers.replies}`,
-      isOwner ? '• حساب المالك: الأرقام دي للعرض بس، مفيش خصم.' : '',
+      `• ردود: ${numbers.replies} من ${cap}`,
+      `• المتبقي لك النهاردة: ${Math.max(0, cap - numbers.replies)} رد`,
+      isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
     ].filter((line) => line.length > 0)
     await sendMessage(chatId, lines.join('\n'))
     return json({ ok: true, mode: 'usage', is_owner: isOwner, replies: numbers.replies })
@@ -727,11 +760,11 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (isCommand('/today')) {
     const credit = await readCredit(admin, userId)
     const numbers = await todayNumbers(admin, userId)
+    const cap = await planReplyCap(admin, credit.plan)
     const lines = [
       'أرقام النهاردة',
-      `• ردود: ${numbers.replies}`,
-      `• رموز مستخدمة: ${isOwner ? 0 : credit.used_today}`,
-      `• رصيد متبقي: ${isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - credit.used_today)}`,
+      `• ردود: ${numbers.replies} من ${cap}`,
+      `• المتبقي: ${Math.max(0, cap - numbers.replies)} رد`,
       `• منشورات جاية: ${numbers.upcoming}`,
       isOwner ? '• أنت مالك المنتج — الاستخدام محسوبش على رصيدك.' : '',
     ].filter((line) => line.length > 0)
@@ -861,13 +894,9 @@ Deno.serve(async (request: Request): Promise<Response> => {
     })
 
     if (matched.length > 0) {
-      await sendMessage(chatId, 'ردود من قواعدك المحفوظة — من غير ذكاء اصطناعي ومن غير خصم رصيد:')
-      for (let index = 0; index < matched.length; index += 1) {
-        await sendMessage(
-          chatId,
-          `<b>رد ${index + 1}</b> — قاعدة: ${escapeHtml(matched[index].keyword)}\n<code>${escapeHtml(matched[index].reply_text)}</code>`,
-          true,
-        )
+      // الردود الجاهزة كمان بتوصل لوحدها، من غير أي هيدر.
+      for (const rule of matched) {
+        await sendMessage(chatId, escapeHtml(rule.reply_text))
       }
       logStep('rules_hit', { count: matched.length })
       return json({ ok: true })
@@ -896,8 +925,15 @@ Deno.serve(async (request: Request): Promise<Response> => {
     if (quotaError) {
       const quotaMessage = String(quotaError.message ?? '')
       if (quotaMessage.includes('daily_reply_cap') && !isOwner) {
-        await sendMessage(chatId, 'وصلت لحد 200 رد في اليوم على خطة MAX. السقف بيتجدد منتصف الليل UTC.')
-        return json({ ok: true })
+        const planId = String(credit.plan ?? 'basic')
+        const { data: planRow } = await admin
+          .from('plans')
+          .select('daily_replies')
+          .eq('id', planId)
+          .maybeSingle()
+        const cap = Number((planRow as { daily_replies?: number } | null)?.daily_replies ?? 0)
+        await sendMessage(chatId, replyCapMessage(planId, cap))
+        return json({ ok: true, mode: 'reply_cap', plan: planId, cap })
       }
       if (!quotaMessage.includes('daily_reply_cap')) throw new Error(quotaMessage)
       logStep('owner_cap_bypassed', { userId })
@@ -926,17 +962,9 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const nextUsed = await chargeTokens(admin, userId, credit, result.tokens, isOwner)
 
     const remaining = isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - nextUsed)
-    const header = [
-      `الردود (${replies.length}) — خطة ${plan.toUpperCase()}${isOwner ? ' · حساب المالك' : ''}`,
-      split.kind ? `نوع التعليق: ${split.kind}` : '',
-      isOwner ? 'الرصيد المتبقي: بلا خصم (مالك المنتج)' : `الرصيد المتبقي: ${remaining}`,
-      'اضغط على أي رد عشان تنسخه.',
-    ]
-      .filter((line) => line.length > 0)
-      .join('\n')
-    await sendMessage(chatId, header)
-    for (let index = 0; index < replies.length; index += 1) {
-      await sendMessage(chatId, `<b>رد ${index + 1}</b>\n<code>${escapeHtml(replies[index])}</code>`, true)
+    // الرد بيوصل لوحده: من غير هيدر ولا أرقام ولا كلام عن الخطة أو الرصيد.
+    for (const reply of replies) {
+      await sendMessage(chatId, escapeHtml(reply))
     }
 
     logStep('ok', { userId, plan, granted, tokens: result.tokens, charged: isOwner ? 0 : result.tokens, is_owner: isOwner, remaining, kind: split.kind, replies })
