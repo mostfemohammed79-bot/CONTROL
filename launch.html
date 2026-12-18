@@ -477,6 +477,7 @@
       el("liveNoteText").textContent = "شكرًا لكل اللي حجز.";
     }
     if (reserved) paintReserved(); else paintIdleButton();
+    if (p === "open" && !gateOpen && !gateError) loadState();
   }
 
   function tick() {
@@ -669,7 +670,11 @@
   if (LIVE) {
     if (cta && cta.tagName === "BUTTON") cta.setAttribute("disabled", "disabled");
     loadLive();
-    setInterval(loadState, 60000);
+    setInterval(loadState, 30000);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) loadState();
+    });
+    window.addEventListener("focus", function () { loadState(); });
   }
 })();
 
