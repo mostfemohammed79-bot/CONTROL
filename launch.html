@@ -306,6 +306,7 @@
   #signin input{width:100%;box-sizing:border-box;margin:0 0 10px;padding:12px 14px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#fff;font:inherit;font-size:15px}
   #signin input:focus{outline:none;border-color:rgba(120,190,255,.7)}
   #signin .hint{margin:6px 0 10px}
+  #signin button[disabled]{opacity:.55;cursor:default}
   .rows .av{width:26px;height:26px;flex:0 0 26px;border-radius:50%;overflow:hidden;display:grid;place-items:center;font-size:11px;font-weight:800;color:#0a0a12;background:linear-gradient(135deg,#25f4ee,#b9a8ff)}
   .rows .av img{width:100%;height:100%;object-fit:cover;display:block}
   .rows .nm{font-weight:700;color:#eaeaf4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%;unicode-bidi:plaintext;text-align:start}
@@ -693,29 +694,39 @@
   function openSignin() {
     el("signinErr1").textContent = "";
     el("signinErr2").textContent = "";
+    paintCooldown();
     if (pendingEmail) { el("signinStepEmail").hidden = true; el("signinStepCode").hidden = false; el("signinCode").focus(); }
     else { el("signinStepEmail").hidden = false; el("signinStepCode").hidden = true; el("signinEmail").focus(); }
     signin.hidden = false;
   }
 
-  var cooldownTimer = null;
+  var cooldownTimer = null, cooldownLeft = 0;
+
+  function paintCooldown() {
+    var counting = cooldownLeft > 0;
+    var s = el("signinSend"), r = el("signinResend");
+    if (s) {
+      s.disabled = counting;
+      s.textContent = counting ? "ابعت تاني بعد " + cooldownLeft + "ث" : "ابعت الكود";
+    }
+    if (r) {
+      r.disabled = counting;
+      r.textContent = counting ? "ابعت تاني بعد " + cooldownLeft + "ث" : "إعادة إرسال الكود";
+    }
+  }
 
   function startCooldown() {
-    var btn = el("signinSend");
-    var left = 60;
-    btn.disabled = true;
-    btn.textContent = "ابعت تاني بعد " + left + "ث";
+    cooldownLeft = 60;
+    paintCooldown();
     if (cooldownTimer) clearInterval(cooldownTimer);
     cooldownTimer = setInterval(function () {
-      left -= 1;
-      if (left <= 0) {
+      cooldownLeft -= 1;
+      if (cooldownLeft <= 0) {
+        cooldownLeft = 0;
         clearInterval(cooldownTimer);
         cooldownTimer = null;
-        btn.disabled = false;
-        btn.textContent = "ابعت الكود";
-        return;
       }
-      btn.textContent = "ابعت تاني بعد " + left + "ث";
+      paintCooldown();
     }, 1000);
   }
 
@@ -723,7 +734,7 @@
     var v = (el("signinEmail").value || "").trim();
     el("signinErr1").textContent = "";
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { el("signinErr1").textContent = "اكتب بريد صحيح."; return; }
-    if (cooldownTimer) return;
+    if (cooldownLeft > 0) return;
     var btn = el("signinSend");
     btn.disabled = true; btn.textContent = "بنبعت...";
     authPost("otp", { email: v, create_user: true }).then(function () {
@@ -742,7 +753,7 @@
       } else {
         el("signinErr1").textContent = "مقدرناش نبعت الكود. اتأكد من البريد وجرب تاني.";
       }
-    }).then(function () { if (!cooldownTimer) { btn.disabled = false; btn.textContent = "ابعت الكود"; } });
+    }).then(function () { paintCooldown(); });
   });
 
   el("signinVerify").addEventListener("click", function () {
@@ -761,7 +772,7 @@
   });
 
   el("signinResend").addEventListener("click", function () {
-    if (cooldownTimer) return;
+    if (cooldownLeft > 0) return;
     el("signinErr2").textContent = "";
     authPost("otp", { email: pendingEmail, create_user: true }).then(function () {
       el("signinErr2").textContent = "الكود الجديد في السكة.";
