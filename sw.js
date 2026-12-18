@@ -12,7 +12,7 @@
  *  • مفيش أي تخزين لطلبات Supabase أو أي أصل خارجي.
  */
 
-const CACHE = 'control-v2'
+const CACHE = 'control-v3'
 const SHELL_KEY = './'
 const NETWORK_TIMEOUT_MS = 3500
 
@@ -44,8 +44,15 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
+      // ما نمسحش كاش قديم إلا لو الهيكل الجديد اتخزّن فعلاً — عشان المستخدم
+      // ما يفضلش من غير نسخة أوفلاين في النص.
+      const current = await caches.open(CACHE)
+      const hasShell = Boolean(await current.match(SHELL_KEY))
       const keys = await caches.keys()
-      await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))
+      const stale = keys.filter((key) => key.startsWith('control-') && key !== CACHE)
+      if (hasShell) {
+        await Promise.all(stale.map((key) => caches.delete(key)))
+      }
       await self.clients.claim()
     })(),
   )
@@ -90,6 +97,38 @@ self.addEventListener('fetch', (event) => {
   // فتح صفحة: شبكة بمهلة، وبعدها الهيكل المخزَّن.
   if (request.mode === 'navigate') {
     event.respondWith(networkFirst(request))
+    return
+  }
+
+  // المانيفست: دايماً من الشبكة — لو اتخزن، تحديث الأيقونات والاسم بيتعلق للأبد.
+  if (url.pathname.endsWith('manifest-v2.json') || url.pathname.endsWith('manifest.json')) {
+    event.respondWith(fetch(request, { cache: 'no-cache' }))
+    return
+  }
+
+  // الأيقونات: شبكة أولاً بمهلة قصيرة، والكاش بديل — عشان الشبكة الضعيفة ما تعلّقش الصفحة.
+  if (/\.(?:png|svg|ico)$/.test(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS)
+        try {
+          const fresh = await fetch(request, { cache: 'no-cache', signal: controller.signal })
+          if (fresh && fresh.ok) {
+            const cache = await caches.open(CACHE)
+            cache.put(request, fresh.clone())
+          }
+          return fresh
+        } catch {
+          const cache = await caches.open(CACHE)
+          const cached = await cache.match(request)
+          if (cached) return cached
+          return fetch(request).catch(() => new Response('', { status: 504 }))
+        } finally {
+          clearTimeout(timer)
+        }
+      })(),
+    )
     return
   }
 
