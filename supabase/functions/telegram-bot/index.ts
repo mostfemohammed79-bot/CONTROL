@@ -128,6 +128,22 @@ function normalizeArabic(input: string): string {
 
 /* ----------------------------------------------------------------- تليجرام */
 
+const BANNER_URL = 'https://mostfemohammed79-bot.github.io/CONTROL/assets/control-banner.png'
+
+/** كارت الترحيب: صورة واحدة + الكابشن + الأزرار في نفس الرسالة. */
+async function sendWelcomePhoto(chatId: number | string, caption: string, keyboard: InlineKeyboard): Promise<void> {
+  const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, photo: BANNER_URL, caption, reply_markup: keyboard }),
+  })
+  if (!response.ok) {
+    const body = await response.text()
+    logStep('send_photo_failed', { status: response.status, body: body.slice(0, 300) })
+    await sendMessage(chatId, caption, false, keyboard)
+  }
+}
+
 type InlineButton = { text: string; callback_data: string }
 type InlineKeyboard = { inline_keyboard: InlineButton[][] }
 
@@ -180,6 +196,26 @@ const MODE_LABEL: Record<string, string> = {
   video: 'سكريبت فيديو',
 }
 
+const WELCOME_CAPTION = [
+  'CONTROL — مساعد صنّاع المحتوى على تيك توك.',
+  '',
+  'رد على تعليق — ابعت التعليق وأنا أرد عليه جاهز للنسخ',
+  'فويس أوفر — ابعت النص وأنا أعملك الصوت',
+  'صورة — ابعت الفكرة وأنا أجهز البرومبت (PRO)',
+  'سكريبت فيديو — ابعت الموضوع وأنا أجهز السكريبت والبرومبت (MAX)',
+  'إحصائيات — أرقامك واستهلاكك',
+  'قواعدي — الردود المحفوظة',
+  '',
+  'اختار زرار وابعت.',
+].join('\n')
+
+const MODE_HINT: Record<string, string> = {
+  reply: 'ابعت التعليق زي ما هو وأنا أرد عليه جاهز للنسخ.',
+  voice: 'ابعت النص وأنا أعملك فويس أوفر.',
+  image: 'ابعت فكرة الصورة وأنا أجهز البرومبت.',
+  video: 'ابعت موضوع الفيديو وأنا أجهز السكريبت والبرومبت.',
+}
+
 const MENU_TEXT_INTRO = 'اختار من الأزرار اللي تحت، وبعدها ابعت رسالتك على طول.'
 
 function planAllows(plan: string, feature: 'voice' | 'image' | 'video', isOwner: boolean): boolean {
@@ -204,7 +240,7 @@ function mainKeyboard(plan: string, isOwner: boolean): InlineKeyboard {
         { text: videoOk ? 'سكريبت فيديو 🎬' : 'سكريبت فيديو 🔒 (MAX)', callback_data: 'mode:video' },
       ],
       [
-        { text: 'رصيدي 📊', callback_data: 'show:balance' },
+        { text: 'إحصائيات 📊', callback_data: 'show:stats' },
         { text: 'قواعدي 📌', callback_data: 'show:rules' },
       ],
     ],
@@ -736,6 +772,25 @@ Deno.serve(async (request: Request): Promise<Response> => {
       return json({ ok: true, mode: 'button_balance' })
     }
 
+    if (data === 'show:stats') {
+      const numbers = await todayNumbers(adminCb, ownerUserId)
+      const cap = await planReplyCap(adminCb, planCb)
+      const left = Math.max(0, cap - numbers.replies)
+      const { count: rulesCount } = await adminCb
+        .from('reply_rules')
+        .select('keyword', { count: 'exact', head: true })
+        .eq('user_id', ownerUserId)
+      const lines = [
+        `خطتك: ${planCb.toUpperCase()}`,
+        `الطلبات: استخدمت ${requestsText(numbers.replies)} من ${requestsText(cap)} — فاضلك ${requestsText(left)}.`,
+        `قواعدك المحفوظة: ${requestsText(Number(rulesCount ?? 0))}.`,
+        ownerCbFlag ? 'حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
+      ].filter((line) => line.length > 0)
+      await sendMessage(cbChatId, lines.join('\n'), false, mainKeyboard(planCb, ownerCbFlag))
+      await answerCallback(cbId, 'أرقامك')
+      return json({ ok: true, mode: 'button_stats' })
+    }
+
     if (data === 'show:rules') {
       const { data: ruleRows } = await adminCb.from('reply_rules').select('keyword').eq('user_id', ownerUserId).order('created_at', { ascending: true })
       const keywords = ((ruleRows ?? []) as Array<{ keyword: string }>).map((r) => r.keyword)
@@ -766,11 +821,28 @@ Deno.serve(async (request: Request): Promise<Response> => {
         await sendMessage(cbChatId, 'توليد الصور لسه مش متاح: محتاج تفعيل الفاتورة على مزوّد الصور (مفيش طبقة مجانية للموديل). مش هحطلك زرار بيوعد بحاجة مش شغالة.', false, mainKeyboard(planCb, ownerCbFlag))
         return json({ ok: true, mode: 'image_unavailable', plan: planCb })
       }
-      await adminCb.from('telegram_state').upsert({ chat_id: cbChatId, mode: wanted, updated_at: new Date().toISOString() })
-      const card = menuCard(wanted, planCb, ownerCbFlag)
-      await sendMessage(cbChatId, card.text, false, card.keyboard)
+      const { data: stateRow } = await adminCb
+        .from('telegram_state')
+        .select('explained_modes')
+        .eq('chat_id', cbChatId)
+        .maybeSingle()
+      const explained = ((stateRow as { explained_modes?: string[] } | null)?.explained_modes ?? []) as string[]
+      const firstTime = !explained.includes(wanted)
+      const nextExplained = firstTime ? [...explained, wanted] : explained
+      await adminCb.from('telegram_state').upsert({
+        chat_id: cbChatId,
+        mode: wanted,
+        explained_modes: nextExplained,
+        updated_at: new Date().toISOString(),
+      })
+      if (firstTime && MODE_HINT[wanted]) {
+        await sendMessage(cbChatId, MODE_HINT[wanted], false, mainKeyboard(planCb, ownerCbFlag))
+      } else {
+        const card = menuCard(wanted, planCb, ownerCbFlag)
+        await sendMessage(cbChatId, card.text, false, card.keyboard)
+      }
       await answerCallback(cbId, 'تمام: ' + (MODE_LABEL[wanted] ?? wanted))
-      return json({ ok: true, mode: 'button_mode', active: wanted })
+      return json({ ok: true, mode: 'button_mode', active: wanted, first_time: firstTime })
     }
 
     await answerCallback(cbId, 'مش فاهم الزرار ده')
@@ -852,10 +924,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
   const isCommandEarly = (name: string) => lowerText === name || lowerText.startsWith(`${name}@`)
 
   if (!text || text === '/start' || text.startsWith('/start@') || isCommandEarly('/menu')) {
-    const { data: stateRow } = await admin.from('telegram_state').select('mode').eq('chat_id', chatId).maybeSingle()
-    const card = menuCard((stateRow as { mode?: string } | null)?.mode ?? null, planNow, isOwner)
-    await sendMessage(chatId, card.text, false, card.keyboard)
-    return json({ ok: true, mode: 'menu' })
+    await sendWelcomePhoto(chatId, WELCOME_CAPTION, mainKeyboard(planNow, isOwner))
+    return json({ ok: true, mode: 'menu', kind: 'photo' })
   }
 
   if (lowerText === '/help' || lowerText.startsWith('/help@')) {
