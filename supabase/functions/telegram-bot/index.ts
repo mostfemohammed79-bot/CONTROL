@@ -1,0 +1,950 @@
+/**
+ * CONTROL · telegram-bot — Supabase Edge Function (Deno)
+ * =============================================================================
+ * بوابة تانية للمستخدم: يبعت تعليق تيك توك للبوت، فيرد عليه بالردود الجاهزة.
+ *
+ * الترتيب:
+ *   1. قواعد الكلمات المفتاحية المحفوظة أولاً — من غير أي نداء للذكاء الاصطناعي
+ *      ومن غير أي خصم من الرصيد.
+ *   2. لو مفيش قاعدة مطابقة: نفس منطق comment_replies (نفس المطالبة، نفس النموذج،
+ *      نفس حجز حدود الخطة ونفس خصم الرصيد من جدول profiles).
+ *
+ * الأمان:
+ *   - البوت مقفول على مالك واحد (public.telegram_owner). أي حد تاني بيترفض بهدوء.
+ *   - التوكن في سر الدالة TELEGRAM_BOT_TOKEN، مش في الكود ولا في المستودع.
+ *   - لو TELEGRAM_WEBHOOK_SECRET مضبوط، كل تحديث لازم ييجي بالهيدر المطابق.
+ *
+ * الأسرار:
+ *   TELEGRAM_BOT_TOKEN        إلزامي
+ *   TELEGRAM_WEBHOOK_SECRET   اختياري لكن مستحسن
+ *   GEMINI_API_KEY            موجود بالفعل لدالة ai-chat
+ * =============================================================================
+ */
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.1'
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
+const SERVICE_KEY =
+  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('SUPABASE_SECRET_KEY') ?? ''
+const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? ''
+const WEBHOOK_SECRET = Deno.env.get('TELEGRAM_WEBHOOK_SECRET') ?? ''
+const GEMINI_API_KEY = Deno.env.get('GEMINI_API_KEY') ?? ''
+const GEMINI_MODEL = Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.1-flash-lite'
+const GEMINI_THINKING_LEVEL = Deno.env.get('GEMINI_THINKING_LEVEL') ?? 'minimal'
+const GEMINI_API_VERSION = Deno.env.get('GEMINI_API_VERSION') ?? 'v1beta'
+const TTS_MODEL = Deno.env.get('GEMINI_TTS_MODEL') ?? 'gemini-3.8-flash-tts'
+
+const MAX_COMMENT_CHARS = 1500
+const MAX_TOPIC_CHARS = 200
+const MIN_CREDIT_TO_CALL = 200
+const MAX_OUTPUT_TOKENS = 2048
+const GEMINI_TIMEOUT_MS = 90_000
+
+const START_TEXT = [
+  'أهلاً 👋',
+  '',
+  '١) ردود على تعليق: ابعت التعليق زي ما هو، وأنا أرد عليك بردود جاهزة تنسخها بضغطة.',
+  'ولو عايز تحدّد موضوع الفيديو اكتبه في أول سطر: موضوع: طريقة عمل قهوة بفلتر V60',
+  'ولو عندك قاعدة كلمات مفتاحية محفوظة، بتتنفذ الأول من غير ما ينقص رصيدك.',
+  '',
+  '٢) باكدج فيديو: اكتب /video وبعده الموضوع أو الفكرة، وأنا أرجّعلك هوك، سكريبت بمشاهد،',
+  'النص اللي يظهر على الشاشة، كابشن، وهاشتاجات.',
+  'مثال: /video طريقة عمل قهوة مختصة في البيت',
+  '',
+  '٣) فويس أوفر: اكتب /voice وبعده النص، والصوت بيطلع بلغة النص نفسه تلقائياً.',
+  'ولو عايز تحدد اللغة: /voice لغة: الإنجليزية ثم النص.',
+  'مثال: /voice أهلاً بيك في كنترول، النهاردة هنتكلم عن أول فيديو ليك.',
+  '',
+  '/help للشرح، و/rules تشوف قواعد الردود المحفوظة.',
+  '',
+  'حساب المالك: /whoami و/account و/plan و/usage و/today — قراءة فقط، ومن غير خصم رصيد.',
+].join('\n')
+
+const NOT_OWNER_TEXT = 'البوت ده خاص بصاحب حساب CONTROL، ومش متاح لحسابات تانية. شكراً لتفهمك 🙏'
+
+type CommentKind = 'praise' | 'insult' | 'question' | 'other'
+
+const KIND_MAP: Record<string, CommentKind> = {
+  'مدح': 'praise',
+  'شتيمة': 'insult',
+  'سب': 'insult',
+  'إهانة': 'insult',
+  'اهانة': 'insult',
+  'سؤال': 'question',
+  'استفسار': 'question',
+  'غير ذلك': 'other',
+  'أخرى': 'other',
+  'اخرى': 'other',
+  'محايد': 'other',
+}
+
+function logStep(step: string, details: Record<string, unknown> = {}): void {
+  console.log(JSON.stringify({ fn: 'telegram-bot', step, ...details }))
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  })
+}
+
+/* ------------------------------------------------------------ تطبيع عربي */
+
+const ALEF_VARIANTS = /[\u0623\u0625\u0622\u0671]/g
+const YAA_VARIANTS = /[\u0649\u0626]/g
+const MARKS = /[\u0640\u064B-\u0652\u0670]/g
+
+/** نفس قواعد arabic_normalize في قاعدة البيانات وفي الموقع. */
+function normalizeArabic(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(ALEF_VARIANTS, '\u0627')
+    .replace(YAA_VARIANTS, '\u064A')
+    .replace(/\u0624/g, '\u0648')
+    .replace(/\u0629/g, '\u0647')
+    .replace(MARKS, '')
+    .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[\u200B-\u200F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/* ----------------------------------------------------------------- تليجرام */
+
+async function sendMessage(chatId: number | string, text: string, html = false): Promise<void> {
+  const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text,
+      ...(html ? { parse_mode: 'HTML', link_preview_options: { is_disabled: true } } : {}),
+    }),
+  })
+  if (!response.ok) {
+    const body = await response.text()
+    logStep('send_failed', { status: response.status, body: body.slice(0, 300) })
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/* ------------------------------------------------------------------- Gemini */
+
+function buildRepliesPrompt(comment: string, topic: string, count: number, classify: boolean): string {
+  const angles =
+    count === 1
+      ? ['- رد واحد بس: يتعامل مع التعليق نفسه مباشرة، بلا لف ولا مقدمة.']
+      : [
+          '- كل رد يخص التعليق نفسه. لو التعليق سؤال، أول رد يجاوب على السؤال مباشرة قبل أي حاجة.',
+          '- الزوايا مختلفة تماماً: الأول يجاوب أو يطمئن، والثاني عملي فيه خطوة أو نصيحة محددة، والثالث يفتح حواراً بسؤال للمتابع، وباقي الردود زوايا جديدة مختلفة عن كل اللي قبلها.',
+        ]
+  const exampleLines = Array.from(
+    { length: Math.min(count, 10) },
+    (_, index) => `${index + 1}) نص الرد ${index + 1}`,
+  )
+  return [
+    'أنت كاتب ردود محترف لصانع محتوى مصري على تيك توك.',
+    count === 1
+      ? 'اقرأ تعليق المتابع واكتب رداً واحداً قصيراً جداً، أقل من 120 حرفاً، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.'
+      : `اقرأ تعليق المتابع واكتب ${count} ردود قصيرة جداً، كل رد أقل من 120 حرفاً، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.`,
+    'قواعد صارمة:',
+    ...angles,
+    '- لو التعليق شتيمة أو استفزاز: ارد بهدوء وذكاء، بلا إهانة وبلا تصعيد وبلا سخرية، ومتعتذرش من غير سبب.',
+    '- لو التعليق مدح: اشكر باختصار من غير تذلل ولا مبالغة.',
+    '- لو التعليق سؤال: جاوب على السؤال نفسه بمعلومة محددة.',
+    '- ممنوع المدح أو الترحيب إلا لو التعليق نفسه مدح، وممنوع أن يبدأ أكثر من رد واحد بعبارة مدح.',
+    '- لا تكرر أي كلمة أو عبارة بين الردود، ولا تكرر كلمة مرتين داخل الرد الواحد.',
+    '- لا تستخدم فصحى ولا عبارات آلية مثل: شكراً لاهتمامك، يسعدني، يمكنك، نورتني.',
+    '- اكتب كأن صاحب الحساب يرد بنفسه، بلا هاشتاجات، وبإيموجي واحد كحد أقصى في رد واحد فقط.',
+    topic
+      ? 'موضوع الفيديو: "' + topic + '". ابنِ الردود على هذا الموضوع، ولا تخترع تفاصيل عنه غير مذكورة.'
+      : 'لا تعرف موضوع الفيديو، فلا تخترع تفاصيل محددة عنه (لا أنواع ولا أدوات ولا خطوات) واجعل الردود عامة وآمنة.',
+    classify ? 'قبل الردود، صنّف التعليق في سطر منفصل بالشكل: النوع: مدح | سؤال | شتيمة | غير ذلك' : '',
+    count === 1
+      ? 'أخرج سطراً واحداً فقط بهذا الشكل، بلا أي كلام قبله أو بعده (ماعدا سطر النوع لو طُلب):'
+      : `أخرج ${count} أسطر مرقّمة فقط بهذا الشكل، بلا أي كلام قبلها أو بعدها (ماعدا سطر النوع لو طُلب):`,
+    ...exampleLines,
+    'التعليق: "' + comment + '"',
+  ]
+    .filter((line) => line.length > 0)
+    .join('\n')
+}
+
+function extractText(payload: Record<string, unknown>): string {
+  const steps = Array.isArray(payload.steps) ? (payload.steps as Array<Record<string, unknown>>) : []
+  const parts: string[] = []
+
+  for (const step of steps) {
+    if (step?.type !== 'model_output') continue
+    const content = Array.isArray(step.content) ? (step.content as Array<Record<string, unknown>>) : []
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    }
+  }
+
+  return parts.join('\n').trim()
+}
+
+async function callGemini(prompt: string, maxOutputTokens: number): Promise<{ text: string; tokens: number }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS)
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/${GEMINI_API_VERSION}/interactions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+        body: JSON.stringify({
+          model: GEMINI_MODEL,
+          input: prompt,
+          store: false,
+          generation_config: { max_output_tokens: maxOutputTokens, thinking_level: GEMINI_THINKING_LEVEL },
+        }),
+        signal: controller.signal,
+      },
+    )
+    const raw = await response.text()
+    if (!response.ok) {
+      logStep('gemini_http_error', { status: response.status, body: raw.slice(0, 300) })
+      throw new Error(`gemini_${response.status}`)
+    }
+    const payload = JSON.parse(raw) as Record<string, unknown>
+    const usage = (payload.usage ?? {}) as Record<string, number>
+    const tokens =
+      Number(usage.total_tokens ?? usage.total_token_count ?? 0) ||
+      Math.max(1, Math.round((prompt.length + extractText(payload).length) / 4))
+    const text = extractText(payload)
+    if (!text) throw new Error('gemini_empty_text')
+    return { text, tokens }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function splitKind(text: string): { kind: CommentKind | null; rest: string } {
+  const lines = text.split(/\n+/)
+  for (let index = 0; index < Math.min(lines.length, 3); index += 1) {
+    const match = lines[index].match(/^\s*(?:النوع|التصنيف)\s*[:：]\s*(.+?)\s*$/)
+    if (match) {
+      const label = match[1].replace(/[.،,()]/g, '').trim()
+      return { kind: KIND_MAP[label] ?? 'other', rest: lines.filter((_, position) => position !== index).join('\n') }
+    }
+  }
+  return { kind: null, rest: text }
+}
+
+function parseReplies(text: string, limit: number): string[] {
+  return text
+    .split(/\n+/)
+    .map((line) => line.replace(/^\s*(?:[0-9]+|[-*•])\s*[).:-]?\s*/, '').trim())
+    .filter((line) => line.length > 0)
+    .slice(0, Math.max(1, limit))
+}
+
+/* -------------------------------------------------------------------- الرصيد */
+
+type Credit = { plan: string; daily_tokens: number; used_today: number; remaining: number }
+
+async function readCredit(admin: ReturnType<typeof createClient>, userId: string): Promise<Credit> {
+  const { data: profile } = await admin
+    .from('profiles')
+    .select('plan, tokens_used_today, credit_date')
+    .eq('id', userId)
+    .maybeSingle()
+  const row = profile as { plan: string; tokens_used_today: number } | null
+  if (!row) throw new Error('profile_missing')
+
+  const { data: planRow } = await admin.from('plans').select('id, daily_tokens').eq('id', row.plan).maybeSingle()
+  const plan = planRow as { id: string; daily_tokens: number } | null
+  const daily = plan?.daily_tokens ?? 10_000
+
+  const today = new Date().toISOString().slice(0, 10)
+  const used = row.tokens_used_today ?? 0
+  return { plan: row.plan, daily_tokens: daily, used_today: used, remaining: Math.max(0, daily - used) }
+}
+
+/** خصم الرصيد: بيتخطّى تماماً لحساب المالك (مفيش خصم على استخدامه هو). */
+async function chargeTokens(
+  admin: ReturnType<typeof createClient>,
+  userId: string,
+  credit: Credit,
+  tokens: number,
+  isOwner: boolean,
+): Promise<number> {
+  if (isOwner || tokens <= 0) return credit.used_today
+  const nextUsed = Math.min(credit.daily_tokens, credit.used_today + tokens)
+  await admin
+    .from('profiles')
+    .update({ tokens_used_today: nextUsed, credit_date: new Date().toISOString().slice(0, 10) })
+    .eq('id', userId)
+  return nextUsed
+}
+
+/** تاريخ اليوم بتوقيت القاهرة بصيغة YYYY-MM-DD. */
+function cairoDay(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
+}
+
+async function todayNumbers(admin: ReturnType<typeof createClient>, userId: string) {
+  const day = cairoDay()
+  const { data: usage } = await admin
+    .from('reply_usage')
+    .select('replies_used, updated_at')
+    .eq('user_id', userId)
+    .eq('day', day)
+    .maybeSingle()
+  const row = usage as { replies_used?: number; updated_at?: string } | null
+  const { count: upcoming } = await admin
+    .from('scheduled_posts')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .gte('scheduled_at', new Date().toISOString())
+  return {
+    day,
+    replies: Number(row?.replies_used ?? 0),
+    lastReplyAt: row?.updated_at ?? null,
+    upcoming: Number(upcoming ?? 0),
+  }
+}
+
+/* ------------------------------------------------------- وضعا فيديو وصوت */
+
+/** يستخرج وسيط أمر بسيط: /video ... أو "فيديو: ..." (بيتجاهل @اسم_البوت). */
+function takeCommandArg(text: string, prefixes: string[]): string | null {
+  const lower = text.toLowerCase()
+  for (const prefix of prefixes) {
+    if (!lower.startsWith(prefix.toLowerCase())) continue
+    return text
+      .slice(prefix.length)
+      .replace(/^@[A-Za-z0-9_]+/, '')
+      .replace(/^[:：\s]+/, '')
+      .trim()
+  }
+  return null
+}
+
+
+
+function buildVideoPrompt(topic: string): string {
+  return [
+    'أنت كاتب محتوى محترف لتيك توك بالعامية المصرية، وبتبني باكدج فيديو كامل لصانع محتوى.',
+    `الموضوع أو الفكرة: "${topic}"`,
+    'اكتب بالشكل ده بالظبط، وكل قسم في سطر لوحده، بلا مقدمات:',
+    'الهوك: جملة أول 3 ثوان توقف التمرير، أقل من 90 حرف.',
+    'السكريبت:',
+    'مشهد 1 (0-3 ث): ...',
+    'مشهد 2 (3-10 ث): ...',
+    'مشهد 3 (10-20 ث): ...',
+    'مشهد 4 (20-30 ث): ...',
+    'اكتب من 4 لـ6 مشاهد، كل مشهد فيه اللي بيتقال بالظبط.',
+    'النص على الشاشة:',
+    'مشهد 1: ...',
+    'مشهد 2: ...',
+    '(لكل مشهد نص قصير يظهر على الشاشة، أقل من 40 حرف)',
+    'الكابشن: سطر أو سطرين جاذبين للوصف.',
+    'هاشتاجات: من 5 لـ8 هاشتاجات مناسبة.',
+    'قواعد: اكتب بالعامية المصرية، إلا لو الموضوع نفسه مكتوب بلغة تانية فاكتب بنفس لغة الموضوع.',
+    'بلا حشو، بلا وعود مبالغ فيها، ومتخترعش أرقام أو ادعاءات.',
+  ].join('\n')
+}
+
+/** اللغات اللي بنقبل نطلبها بالاسم، مع كودها. الباقي بنسيبه للكشف التلقائي من النموذج. */
+const LANGUAGE_CODES: Record<string, string> = {
+  'العربية': 'ar-EG', 'عربي': 'ar-EG', 'المصرية': 'ar-EG', 'arabic': 'ar-EG', 'ar': 'ar-EG',
+  'الإنجليزية': 'en-US', 'انجليزي': 'en-US', 'english': 'en-US', 'en': 'en-US',
+  'الفرنسية': 'fr-FR', 'فرنساوي': 'fr-FR', 'french': 'fr-FR', 'fr': 'fr-FR',
+  'الألمانية': 'de-DE', 'ألماني': 'de-DE', 'german': 'de-DE', 'de': 'de-DE',
+  'الإيطالية': 'it-IT', 'إيطالي': 'it-IT', 'italian': 'it-IT', 'it': 'it-IT',
+  'الإسبانية': 'es-US', 'إسباني': 'es-US', 'spanish': 'es-US', 'es': 'es-US',
+  'البرتغالية': 'pt-BR', 'portuguese': 'pt-BR', 'pt': 'pt-BR',
+  'الروسية': 'ru-RU', 'روسي': 'ru-RU', 'russian': 'ru-RU', 'ru': 'ru-RU',
+  'التركية': 'tr-TR', 'تركي': 'tr-TR', 'turkish': 'tr-TR', 'tr': 'tr-TR',
+  'الهندية': 'hi-IN', 'hindi': 'hi-IN', 'hi': 'hi-IN',
+  'الأوردية': 'ur-PK', 'urdu': 'ur-PK',
+  'الفارسية': 'fa-IR', 'persian': 'fa-IR', 'fa': 'fa-IR',
+  'اليابانية': 'ja-JP', 'japanese': 'ja-JP', 'ja': 'ja-JP',
+  'الكورية': 'ko-KR', 'korean': 'ko-KR', 'ko': 'ko-KR',
+  'الصينية': 'zh-CN', 'chinese': 'zh-CN', 'zh': 'zh-CN',
+  'الهولندية': 'nl-NL', 'dutch': 'nl-NL', 'nl': 'nl-NL',
+  'البولندية': 'pl-PL', 'polish': 'pl-PL', 'pl': 'pl-PL',
+  'الأوكرانية': 'uk-UA', 'ukrainian': 'uk-UA', 'uk': 'uk-UA',
+  'الرومانية': 'ro-RO', 'romanian': 'ro-RO', 'ro': 'ro-RO',
+  'اليونانية': 'el-GR', 'greek': 'el-GR', 'el': 'el-GR',
+  'العبرية': 'he-IL', 'hebrew': 'he-IL', 'he': 'he-IL',
+  'التايلاندية': 'th-TH', 'thai': 'th-TH', 'th': 'th-TH',
+  'الفيتنامية': 'vi-VN', 'vietnamese': 'vi-VN', 'vi': 'vi-VN',
+  'الإندونيسية': 'id-ID', 'indonesian': 'id-ID', 'id': 'id-ID',
+  'البنغالية': 'bn-BD', 'bengali': 'bn-BD', 'bn': 'bn-BD',
+  'التاميلية': 'ta-IN', 'tamil': 'ta-IN', 'ta': 'ta-IN',
+  'التيلوجو': 'te-IN', 'telugu': 'te-IN', 'te': 'te-IN',
+  'الماراثية': 'mr-IN', 'marathi': 'mr-IN', 'mr': 'mr-IN',
+  'الكردية': 'ckb-IQ', 'kurdish': 'ckb-IQ',
+}
+
+/** يكشف لغة النص من الحروف. لو مش واضح، بنسيب النموذج يكشف بنفسه. */
+function detectLanguageCode(text: string): string | null {
+  if (/[\u0600-\u06FF]/.test(text)) return 'ar-EG'
+  if (/[\u0590-\u05FF]/.test(text)) return 'he-IL'
+  if (/[\u0370-\u03FF]/.test(text)) return 'el-GR'
+  if (/[\u0400-\u04FF]/.test(text)) return /[іїєґ]/i.test(text) ? 'uk-UA' : 'ru-RU'
+  if (/[\u0900-\u097F]/.test(text)) return 'hi-IN'
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn-BD'
+  if (/[\u0B80-\u0BFF]/.test(text)) return 'ta-IN'
+  if (/[\u0C00-\u0C7F]/.test(text)) return 'te-IN'
+  if (/[\u0E00-\u0E7F]/.test(text)) return 'th-TH'
+  if (/[\u3040-\u30FF]/.test(text)) return 'ja-JP'
+  if (/[\uAC00-\uD7AF]/.test(text)) return 'ko-KR'
+  if (/[\u4E00-\u9FFF]/.test(text)) return 'zh-CN'
+  // نص لاتيني: بنسيب الكشف التلقائي للنموذج لأنه بيدعم أكتر من 130 لغة.
+  return null
+}
+
+/** يفصل بادئة "لغة: ..." عن النص، ويرجّع كود اللغة لو معروفة. */
+function parseLanguagePrefix(text: string): { languageCode: string | null; unknown: string | null; rest: string } {
+  const match = text.match(/^\s*(?:لغة|اللغة|language)\s*[:：]\s*([^\n]{1,40})(?:\n|$)/i)
+  if (!match) return { languageCode: null, unknown: null, rest: text }
+  const label = match[1].trim().toLowerCase()
+  const code = LANGUAGE_CODES[label] ?? LANGUAGE_CODES[match[1].trim()] ?? null
+  return { languageCode: code, unknown: code ? null : match[1].trim(), rest: text.slice(match[0].length).trim() }
+}
+
+/** يحوّل نص PCM 16-bit من Gemini لملف MP3 عشان يتبعت كرسالة صوتية في تليجرام. */
+async function textToSpeechMp3(
+  script: string,
+  languageCode: string | null,
+): Promise<{ mp3: Uint8Array; seconds: number; sampleRate: number }> {
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: script }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            ...(languageCode ? { languageCode } : {}),
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+          },
+        },
+      }),
+    },
+  )
+  if (!response.ok) {
+    logStep('tts_http_error', { status: response.status, body: (await response.text()).slice(0, 200) })
+    throw new Error(`tts_${response.status}`)
+  }
+  const payload = (await response.json()) as Record<string, unknown>
+  const candidates = payload.candidates as Array<Record<string, unknown>> | undefined
+  const content = candidates?.[0]?.content as Record<string, unknown> | undefined
+  const partList = (content?.parts ?? []) as Array<Record<string, unknown>>
+  const inline = partList.find((part) => part.inlineData)?.inlineData as { data?: string } | undefined
+  if (!inline?.data) throw new Error('tts_empty')
+
+  const binary = atob(inline.data)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+
+  // WAV (من موديل 3.8) أو PCM خام (من الموديلات الأقدم): بنطلّع الـ PCM وأي sample rate.
+  let pcm = bytes
+  let sampleRate = 24000
+  if (bytes.length > 44 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+    const view = new DataView(bytes.buffer)
+    let offset = 12
+    while (offset + 8 <= bytes.length) {
+      const chunkId = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
+      const chunkSize = view.getUint32(offset + 4, true)
+      if (chunkId === 'fmt ') sampleRate = view.getUint32(offset + 12, true)
+      if (chunkId === 'data') {
+        pcm = bytes.subarray(offset + 8, offset + 8 + chunkSize)
+        break
+      }
+      offset += 8 + chunkSize + (chunkSize % 2)
+    }
+  }
+  const samples = new Int16Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.length))
+  const seconds = samples.length / sampleRate
+
+  const lameModule = (await import('https://esm.sh/@breezystack/lamejs@1.2.7')) as unknown as {
+    Mp3Encoder?: unknown
+    default?: { Mp3Encoder?: unknown }
+  }
+  const EncoderCtor = (lameModule.Mp3Encoder ?? lameModule.default?.Mp3Encoder) as
+    | (new (channels: number, sampleRate: number, kbps: number) => {
+        encodeBuffer: (left: Int16Array) => Uint8Array
+        flush: () => Uint8Array
+      })
+    | undefined
+  if (!EncoderCtor) throw new Error('mp3_encoder_missing')
+
+  const encoder = new EncoderCtor(1, sampleRate, 64)
+  const chunks: Uint8Array[] = []
+  const blockSize = 1152
+  for (let offset = 0; offset < samples.length; offset += blockSize) {
+    const encoded = encoder.encodeBuffer(samples.subarray(offset, offset + blockSize))
+    if (encoded.length > 0) chunks.push(encoded)
+  }
+  const tail = encoder.flush()
+  if (tail.length > 0) chunks.push(tail)
+
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+  const mp3 = new Uint8Array(total)
+  let position = 0
+  for (const chunk of chunks) {
+    mp3.set(chunk, position)
+    position += chunk.length
+  }
+  return { mp3, seconds, sampleRate }
+}
+
+async function sendVoice(chatId: number | string, mp3: Uint8Array, seconds: number): Promise<boolean> {
+  const form = new FormData()
+  form.append('chat_id', String(chatId))
+  form.append('voice', new Blob([mp3], { type: 'audio/mpeg' }), 'control-voice.mp3')
+  form.append('duration', String(Math.max(1, Math.round(seconds))))
+  form.append('caption', 'فويس أوفر من CONTROL')
+  const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendVoice`, {
+    method: 'POST',
+    body: form,
+  })
+  if (!response.ok) {
+    logStep('send_voice_failed', { status: response.status, body: (await response.text()).slice(0, 300) })
+    return false
+  }
+  return true
+}
+
+/** يبعت الباكدج مقسّم على رسائل، وكل جزء جوه كود بلوك عشان النسخ بضغطة. */
+async function sendVideoPackage(chatId: number | string, text: string): Promise<void> {
+  const labels = ['الهوك', 'السكريبت', 'النص على الشاشة', 'الكابشن', 'هاشتاجات']
+  const lines = text.split(/\n+/)
+  const sections: Record<string, string[]> = {}
+  let current = ''
+  for (const line of lines) {
+    const match = line.match(/^\s*(?:[*_#-]+\s*)?(الهوك|السكريبت|النص على الشاشة|الكابشن|هاشتاجات)\s*[:：]?\s*(.*)$/)
+    if (match) {
+      current = match[1]
+      sections[current] = sections[current] ?? []
+      if (match[2].trim()) sections[current].push(match[2].trim())
+    } else if (current) {
+      sections[current].push(line.trim())
+    }
+  }
+  const order = labels.filter((label) => (sections[label] ?? []).some((line) => line.length > 0))
+  if (order.length === 0) {
+    await sendMessage(chatId, `<code>${escapeHtml(text.slice(0, 3500))}</code>`, true)
+    return
+  }
+  for (const label of order) {
+    const body = sections[label].filter((line) => line.length > 0).join('\n')
+    await sendMessage(chatId, `<b>${escapeHtml(label)}</b>\n<code>${escapeHtml(body.slice(0, 3200))}</code>`, true)
+  }
+}
+
+/* ------------------------------------------------------------------ المعالج */
+
+Deno.serve(async (request: Request): Promise<Response> => {
+  if (request.method !== 'POST') return json({ ok: true })
+
+  if (WEBHOOK_SECRET) {
+    const provided = request.headers.get('X-Telegram-Bot-Api-Secret-Token') ?? ''
+    if (provided !== WEBHOOK_SECRET) {
+      logStep('bad_webhook_secret')
+      return json({ ok: false }, 401)
+    }
+  }
+
+  if (!SUPABASE_URL || !SERVICE_KEY || !BOT_TOKEN) {
+    logStep('missing_env')
+    return json({ ok: false }, 500)
+  }
+
+  let update: Record<string, unknown>
+  try {
+    update = (await request.json()) as Record<string, unknown>
+  } catch {
+    return json({ ok: true })
+  }
+
+  const message = (update.message ?? update.edited_message) as Record<string, unknown> | undefined
+  if (!message) return json({ ok: true })
+
+  const chat = message.chat as Record<string, unknown> | undefined
+  const from = message.from as Record<string, unknown> | undefined
+  const chatId = chat?.id as number | undefined
+  const fromId = from?.id as number | undefined
+  if (!chatId || !fromId) return json({ ok: true })
+
+  const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+
+  // مالك البوت: صف واحد. أول رسالة بتسجّل المالك على حساب CONTROL الموجود،
+  // وأي حساب تليجرام تاني بيترفض من غير أي وصول للرصيد.
+  const { data: ownerRow } = await admin.from('telegram_owner').select('*').eq('id', 1).maybeSingle()
+
+  if (!ownerRow) {
+    const { data: profile } = await admin
+      .from('profiles')
+      .select('id, email')
+      .eq('email', 'mostfemohammed79@gmail.com')
+      .maybeSingle()
+    const controlUser = profile as { id: string; email: string } | null
+    if (!controlUser) {
+      logStep('owner_profile_missing')
+      await sendMessage(chatId, 'الحساب مش جاهز على السيرفر. جرّب بعد شوية.')
+      return json({ ok: true })
+    }
+    const { error: claimError } = await admin.from('telegram_owner').insert({
+      id: 1,
+      telegram_user_id: fromId,
+      telegram_username: typeof from?.username === 'string' ? from.username : null,
+      control_user_id: controlUser.id,
+    })
+    if (claimError) {
+      logStep('claim_failed', { error: claimError.message })
+      await sendMessage(chatId, NOT_OWNER_TEXT)
+      return json({ ok: true })
+    }
+    logStep('owner_claimed', { telegram_user_id: fromId, control_user_id: controlUser.id })
+    await sendMessage(chatId, START_TEXT)
+    return json({ ok: true })
+  }
+
+  const owner = ownerRow as { telegram_user_id: number; control_user_id: string }
+  if (Number(owner.telegram_user_id) !== Number(fromId)) {
+    logStep('not_owner', { telegram_user_id: fromId })
+    await sendMessage(chatId, NOT_OWNER_TEXT)
+    return json({ ok: true })
+  }
+
+  const userId = owner.control_user_id
+
+  // دور المالك: صف الربط لوحده مش كفاية، لازم الإيميل ده يكون مالك في app_admins.
+  // لو مش مالك، البوت بيكمل كعميل عادي (بخصم رصيد) بدل ما يقفله.
+  const { data: profileRow } = await admin
+    .from('profiles')
+    .select('id, email, plan, tokens_used_today, credit_date, created_at')
+    .eq('id', userId)
+    .maybeSingle()
+  const ownerProfile = profileRow as
+    | { id: string; email: string; plan: string; tokens_used_today: number; credit_date: string; created_at: string }
+    | null
+  const { data: adminRow } = ownerProfile?.email
+    ? await admin.from('app_admins').select('role').eq('email', ownerProfile.email).maybeSingle()
+    : { data: null }
+  const isOwner = (adminRow as { role?: string } | null)?.role === 'owner'
+  const rawText = typeof message.text === 'string' ? message.text : typeof message.caption === 'string' ? message.caption : ''
+  const text = rawText.trim()
+
+  if (!text || text === '/start' || text.startsWith('/start@')) {
+    if (isOwner) {
+      const greeting = [
+        `أهلاً يا مالك CONTROL 👑 — إنت مش عميل، حسابك مربوط: ${ownerProfile?.email ?? 'CONTROL'}`,
+        'استخدامك مفيش عليه خصم رصيد، والأوامر تحت للقراءة بس.',
+        '',
+      ].join('\n')
+      await sendMessage(chatId, greeting + START_TEXT)
+      return json({ ok: true })
+    }
+    await sendMessage(chatId, START_TEXT)
+    return json({ ok: true })
+  }
+
+  const lowerText = text.toLowerCase()
+
+  if (lowerText === '/help' || lowerText.startsWith('/help@')) {
+    await sendMessage(chatId, START_TEXT)
+    return json({ ok: true })
+  }
+
+  // أوامر المالك: قراءة فقط — حساب، خطة، استخدام، أرقام اليوم. مفيش أي أمر
+  // بيحذف أو بيغير أسعار أو بيعتمد دفعات.
+  const isCommand = (name: string) => lowerText === name || lowerText.startsWith(`${name}@`)
+
+  if (isCommand('/whoami')) {
+    const lines = [
+      'هويتك عند البوت',
+      `• آيدي تليجرام: ${fromId}`,
+      ownerProfile?.email ? `• مربوط بحساب: ${ownerProfile.email}` : '• مربوط بحساب CONTROL',
+      `• الدور: ${isOwner ? 'مالك المنتج' : 'حساب عادي'}`,
+    ]
+    await sendMessage(chatId, lines.join('\n'))
+    return json({ ok: true, mode: 'whoami', telegram_user_id: fromId, is_owner: isOwner })
+  }
+
+  if (isCommand('/account')) {
+    const joined = ownerProfile?.created_at
+      ? new Date(ownerProfile.created_at).toLocaleDateString('ar-EG', { timeZone: 'Africa/Cairo' })
+      : '—'
+    const lines = [
+      'حسابك في CONTROL',
+      `• الإيميل: ${ownerProfile?.email ?? '—'}`,
+      `• الخطة: ${String(ownerProfile?.plan ?? '—').toUpperCase()}`,
+      `• عضو من: ${joined}`,
+      `• الدور: ${isOwner ? 'مالك المنتج' : 'حساب عادي'}`,
+      `• آيدي تليجرام: ${fromId}`,
+    ]
+    await sendMessage(chatId, lines.join('\n'))
+    return json({ ok: true, mode: 'account', is_owner: isOwner })
+  }
+
+  if (isCommand('/plan')) {
+    const credit = await readCredit(admin, userId)
+    const numbers = await todayNumbers(admin, userId)
+    const lines = [
+      `خطتك: ${credit.plan.toUpperCase()}`,
+      `• رموز يومية: ${credit.daily_tokens}`,
+      `• الردود المستخدمة النهاردة: ${numbers.replies}`,
+      `• منشورات مجدولة قدامك: ${numbers.upcoming}`,
+      isOwner ? '• حساب المالك: مفيش خصم رصيد على استخدامك.' : '',
+    ].filter((line) => line.length > 0)
+    await sendMessage(chatId, lines.join('\n'))
+    return json({ ok: true, mode: 'plan', plan: credit.plan, is_owner: isOwner })
+  }
+
+  if (isCommand('/usage')) {
+    const credit = await readCredit(admin, userId)
+    const numbers = await todayNumbers(admin, userId)
+    const remaining = isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - credit.used_today)
+    const used = isOwner ? 0 : credit.used_today
+    const lines = [
+      `استخدامك النهاردة (${numbers.day} بتوقيت القاهرة)`,
+      `• رموز مستخدمة: ${used} من ${credit.daily_tokens}`,
+      `• الرصيد المتبقي: ${remaining}`,
+      `• ردود النهاردة: ${numbers.replies}`,
+      isOwner ? '• حساب المالك: الأرقام دي للعرض بس، مفيش خصم.' : '',
+    ].filter((line) => line.length > 0)
+    await sendMessage(chatId, lines.join('\n'))
+    return json({ ok: true, mode: 'usage', is_owner: isOwner, replies: numbers.replies })
+  }
+
+  if (isCommand('/today')) {
+    const credit = await readCredit(admin, userId)
+    const numbers = await todayNumbers(admin, userId)
+    const lines = [
+      'أرقام النهاردة',
+      `• ردود: ${numbers.replies}`,
+      `• رموز مستخدمة: ${isOwner ? 0 : credit.used_today}`,
+      `• رصيد متبقي: ${isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - credit.used_today)}`,
+      `• منشورات جاية: ${numbers.upcoming}`,
+      isOwner ? '• أنت مالك المنتج — الاستخدام محسوبش على رصيدك.' : '',
+    ].filter((line) => line.length > 0)
+    await sendMessage(chatId, lines.join('\n'))
+    return json({ ok: true, mode: 'today', is_owner: isOwner })
+  }
+
+  if (lowerText === '/rules' || lowerText.startsWith('/rules@')) {
+    const { data: ruleRows } = await admin
+      .from('reply_rules')
+      .select('keyword')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true })
+    const keywords = ((ruleRows ?? []) as Array<{ keyword: string }>).map((row) => row.keyword)
+    await sendMessage(
+      chatId,
+      keywords.length
+        ? `قواعدك المحفوظة (${keywords.length}):\n${keywords.map((keyword) => `• ${keyword}`).join('\n')}`
+        : 'مفيش قواعد محفوظة لسه. ضيفها من شاشة الردود في CONTROL.',
+    )
+    return json({ ok: true })
+  }
+
+  // وضع الفيديو: /video <موضوع> أو "فيديو: <موضوع>"
+  const videoArg = takeCommandArg(text, ['/video', 'فيديو:', 'فيديو：', 'فيديو '])
+  if (videoArg !== null) {
+    const topic = videoArg.slice(0, 400)
+    if (!topic) {
+      await sendMessage(chatId, 'اكتب الموضوع بعد الأمر. مثال: /video طريقة عمل قهوة مختصة في البيت')
+      return json({ ok: true })
+    }
+    try {
+      const credit = await readCredit(admin, userId)
+      if (!isOwner && credit.remaining < MIN_CREDIT_TO_CALL) {
+        await sendMessage(chatId, 'رصيدك اليومي من الرموز خلص. بيتجدد منتصف الليل UTC.')
+        return json({ ok: true })
+      }
+      const result = await callGemini(
+        buildVideoPrompt(topic),
+        Math.min(MAX_OUTPUT_TOKENS, Math.max(256, isOwner ? MAX_OUTPUT_TOKENS : credit.remaining)),
+      )
+      const nextUsed = await chargeTokens(admin, userId, credit, result.tokens, isOwner)
+      await sendMessage(chatId, `باكدج فيديو عن: ${topic}`)
+      await sendVideoPackage(chatId, result.text)
+      logStep('video_ok', { tokens: result.tokens, charged: isOwner ? 0 : result.tokens, is_owner: isOwner, remaining: credit.daily_tokens - nextUsed })
+      return json({ ok: true, mode: 'video', tokens: result.tokens, charged: isOwner ? 0 : result.tokens, remaining: credit.daily_tokens - nextUsed, package: result.text })
+    } catch (error) {
+      const errText = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      logStep('video_failed', { error: errText })
+      await sendMessage(chatId, 'تعذّر تجهيز باكدج الفيديو دلوقتي. جرّب تاني بعد شوية.')
+      return json({ ok: false, error: errText })
+    }
+  }
+
+  // وضع الصوت: /voice <نص> أو "صوت: <نص>"
+  const voiceArg = takeCommandArg(text, ['/voice', 'صوت:', 'صوت：', 'صوت '])
+  if (voiceArg !== null) {
+    const rawScript = voiceArg.trim()
+    const lang = parseLanguagePrefix(rawScript)
+    if (lang.unknown) {
+      await sendMessage(
+        chatId,
+        `اللغة «${lang.unknown}» مش مدعومة للفويس أوفر. جرّب لغة من اللي النموذج بيدعمها، أو ابعت النص من غير بادئة لغة وأنا هكشفها تلقائياً.`,
+      )
+      return json({ ok: true, mode: 'voice', error: 'unsupported_language' })
+    }
+    const script = lang.rest.trim().slice(0, 600)
+    if (!script) {
+      await sendMessage(chatId, 'اكتب النص بعد الأمر. مثال: /voice أهلاً بيك في كنترول، النهاردة هنتكلم عن أول فيديو ليك.')
+      return json({ ok: true })
+    }
+    try {
+      const credit = await readCredit(admin, userId)
+      if (!isOwner && credit.remaining < MIN_CREDIT_TO_CALL) {
+        await sendMessage(chatId, 'رصيدك اليومي من الرموز خلص. بيتجدد منتصف الليل UTC.')
+        return json({ ok: true })
+      }
+      const languageCode = lang.languageCode ?? detectLanguageCode(script)
+      const { mp3, seconds, sampleRate } = await textToSpeechMp3(script, languageCode)
+      const delivered = await sendVoice(chatId, mp3, seconds)
+      if (!delivered) {
+        await sendMessage(chatId, 'تعذّر إرسال الرسالة الصوتية. جرّب نص أقصر.')
+        return json({ ok: false, error: 'send_voice_failed', seconds: Number(seconds.toFixed(1)), bytes: mp3.length, languageCode })
+      }
+      const cost = isOwner ? 0 : 600
+      const nextUsed = await chargeTokens(admin, userId, credit, cost, isOwner)
+      logStep('voice_ok', { seconds: Number(seconds.toFixed(1)), bytes: mp3.length, tokens: cost, is_owner: isOwner, languageCode, sampleRate })
+      return json({
+        ok: true,
+        mode: 'voice',
+        seconds: Number(seconds.toFixed(1)),
+        bytes: mp3.length,
+        languageCode,
+        sampleRate,
+        tokens: cost,
+        remaining: credit.daily_tokens - nextUsed,
+      })
+    } catch (error) {
+      const errText = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      logStep('voice_failed', { error: errText })
+      await sendMessage(chatId, 'تعذّر توليد الرسالة الصوتية باللغة دي. لو النص بلغة غير مدعومة للصوت، جرّب لغة تانية أو نص أقصر.')
+      return json({ ok: false, error: errText })
+    }
+  }
+
+  // سطر الموضوع اختياري: "موضوع: ..." في أول سطر.
+  let topic = ''
+  let comment = text
+  const topicMatch = text.match(/^\s*(?:موضوع|الموضوع|topic)\s*[:：]\s*(.+?)\s*(?:\n|$)/i)
+  if (topicMatch) {
+    topic = topicMatch[1].slice(0, MAX_TOPIC_CHARS)
+    comment = text.slice(topicMatch[0].length).trim()
+    if (!comment) comment = text
+  }
+  if (comment.length > MAX_COMMENT_CHARS) comment = comment.slice(0, MAX_COMMENT_CHARS)
+
+  // 1) قواعد الكلمات المفتاحية: مجاناً تماماً.
+  try {
+    const { data: rules } = await admin
+      .from('reply_rules')
+      .select('keyword, reply_text')
+      .eq('user_id', userId)
+    const normalizedComment = normalizeArabic(comment)
+    const matched = ((rules ?? []) as Array<{ keyword: string; reply_text: string }>).filter((rule) => {
+      const keyword = normalizeArabic(rule.keyword)
+      return keyword.length > 0 && normalizedComment.includes(keyword)
+    })
+
+    if (matched.length > 0) {
+      await sendMessage(chatId, 'ردود من قواعدك المحفوظة — من غير ذكاء اصطناعي ومن غير خصم رصيد:')
+      for (let index = 0; index < matched.length; index += 1) {
+        await sendMessage(
+          chatId,
+          `<b>رد ${index + 1}</b> — قاعدة: ${escapeHtml(matched[index].keyword)}\n<code>${escapeHtml(matched[index].reply_text)}</code>`,
+          true,
+        )
+      }
+      logStep('rules_hit', { count: matched.length })
+      return json({ ok: true })
+    }
+  } catch (error) {
+    logStep('rules_failed', { error: error instanceof Error ? error.message : String(error) })
+  }
+
+  // 2) مسار الذكاء الاصطناعي: نفس الرصيد ونفس حدود الخطة.
+  if (!GEMINI_API_KEY) {
+    await sendMessage(chatId, 'مفتاح الذكاء الاصطناعي مش مضبوط على السيرفر.')
+    return json({ ok: true })
+  }
+
+  try {
+    const credit = await readCredit(admin, userId)
+    if (!isOwner && credit.remaining < MIN_CREDIT_TO_CALL) {
+      await sendMessage(chatId, 'رصيدك اليومي من الرموز خلص. بيتجدد منتصف الليل UTC.')
+      return json({ ok: true })
+    }
+
+    const { data: quotaData, error: quotaError } = await admin.rpc('reserve_reply_quota', {
+      p_user_id: userId,
+      p_requested: null,
+    })
+    if (quotaError) {
+      const quotaMessage = String(quotaError.message ?? '')
+      if (quotaMessage.includes('daily_reply_cap') && !isOwner) {
+        await sendMessage(chatId, 'وصلت لحد 200 رد في اليوم على خطة MAX. السقف بيتجدد منتصف الليل UTC.')
+        return json({ ok: true })
+      }
+      if (!quotaMessage.includes('daily_reply_cap')) throw new Error(quotaMessage)
+      logStep('owner_cap_bypassed', { userId })
+    }
+
+    const quota = (Array.isArray(quotaData) ? quotaData[0] : quotaData) as
+      | { granted?: number; plan?: string }
+      | null
+    const granted = Math.max(1, Number(quota?.granted ?? (isOwner ? 3 : 1)))
+    const plan = String(quota?.plan ?? credit.plan)
+
+    let result: { text: string; tokens: number }
+    try {
+      result = await callGemini(
+        buildRepliesPrompt(comment, topic, granted, plan === 'pro'),
+        Math.min(MAX_OUTPUT_TOKENS, Math.max(256, credit.remaining)),
+      )
+    } catch (callError) {
+      await admin.rpc('release_reply_quota', { p_user_id: userId, p_count: granted })
+      throw callError
+    }
+
+    const split = plan === 'pro' ? splitKind(result.text) : { kind: null as CommentKind | null, rest: result.text }
+    const replies = parseReplies(split.rest, granted)
+
+    const nextUsed = await chargeTokens(admin, userId, credit, result.tokens, isOwner)
+
+    const remaining = isOwner ? credit.daily_tokens : Math.max(0, credit.daily_tokens - nextUsed)
+    const header = [
+      `الردود (${replies.length}) — خطة ${plan.toUpperCase()}${isOwner ? ' · حساب المالك' : ''}`,
+      split.kind ? `نوع التعليق: ${split.kind}` : '',
+      isOwner ? 'الرصيد المتبقي: بلا خصم (مالك المنتج)' : `الرصيد المتبقي: ${remaining}`,
+      'اضغط على أي رد عشان تنسخه.',
+    ]
+      .filter((line) => line.length > 0)
+      .join('\n')
+    await sendMessage(chatId, header)
+    for (let index = 0; index < replies.length; index += 1) {
+      await sendMessage(chatId, `<b>رد ${index + 1}</b>\n<code>${escapeHtml(replies[index])}</code>`, true)
+    }
+
+    logStep('ok', { userId, plan, granted, tokens: result.tokens, charged: isOwner ? 0 : result.tokens, is_owner: isOwner, remaining, kind: split.kind, replies })
+    return json({ ok: true, path: 'ai', plan, replies, kind: split.kind, tokens: result.tokens, charged: isOwner ? 0 : result.tokens, remaining })
+  } catch (error) {
+    const errText = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    logStep('ai_failed', { error: errText })
+    await sendMessage(chatId, 'تعذّر توليد الردود دلوقتي. جرّب تاني بعد شوية.')
+    return json({ ok: false, error: errText })
+  }
+})
