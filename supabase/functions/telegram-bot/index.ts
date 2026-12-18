@@ -38,6 +38,8 @@ const MAX_COMMENT_CHARS = 1500
 const MAX_TOPIC_CHARS = 200
 const MIN_CREDIT_TO_CALL = 200
 const MAX_OUTPUT_TOKENS = 2048
+// الردود قصيرة بطبعها: سقف صغير يقلل التوكنات ويمنع الفقرات الطويلة.
+const REPLY_OUTPUT_TOKENS = 320
 const GEMINI_TIMEOUT_MS = 90_000
 
 const START_TEXT = [
@@ -163,9 +165,12 @@ function buildRepliesPrompt(comment: string, topic: string, count: number, class
   return [
     'أنت كاتب ردود محترف لصانع محتوى مصري على تيك توك.',
     count === 1
-      ? 'اقرأ تعليق المتابع واكتب رداً واحداً قصيراً جداً، أقل من 120 حرفاً، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.'
+      ? 'اقرأ تعليق المتابع واكتب رداً واحداً: جملة واحدة أو جملتين على الأكثر، أقل من 100 حرف، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.'
       : `اقرأ تعليق المتابع واكتب ${count} ردود قصيرة جداً، كل رد أقل من 120 حرفاً، بالعامية المصرية كما يكتبها الناس فعلاً على تيك توك.`,
     'قواعد صارمة:',
+    '- ممنوع أي مقدمة أو إعادة صياغة لسؤال المتابع أو شرح لما ستفعله. ابدأ بالرد نفسه.',
+    '- ممنوع عرض مساعدة إضافية أو سؤال «عايز حاجة تانية؟».',
+    '- لو تقدر ترد بجملة واحدة، رد بجملة واحدة.',
     ...angles,
     '- لو التعليق شتيمة أو استفزاز: ارد بهدوء وذكاء، بلا إهانة وبلا تصعيد وبلا سخرية، ومتعتذرش من غير سبب.',
     '- لو التعليق مدح: اشكر باختصار من غير تذلل ولا مبالغة.',
@@ -329,6 +334,53 @@ async function todayNumbers(admin: ReturnType<typeof createClient>, userId: stri
     lastReplyAt: row?.updated_at ?? null,
     upcoming: Number(upcoming ?? 0),
   }
+}
+
+/* ------------------------------------------------- ردود محلية بلا أي نداء للموديل */
+
+function normalizeForMatch(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const GREETING_WORDS = ['السلام عليكم', 'سلام عليكم', 'اهلا', 'اهلين', 'هاي', 'هلا', 'hi', 'hello', 'ازيك', 'ازيك يا صاحبي', 'صباح الخير', 'مساء الخير', 'صباح الفل', 'مساء الفل', 'good morning']
+const THANKS_WORDS = ['شكرا', 'شكرا يا', 'تسلم', 'تسلم ايدك', 'ميرسي', 'thanks', 'thank you', 'ربنا يكرمك', 'جزاك الله خير', 'شكرا جدا']
+const ACK_WORDS = ['تمام', 'ماشي', 'اوك', 'اوكيه', 'ok', 'okay', 'حاضر', 'خلاص', 'جميل', 'معاك']
+
+const OFF_TOPIC_PATTERNS: RegExp[] = [
+  /(الطقس|درجه الحراره|الجو النهارده|هتمطر|الرطوبه)/,
+  /(كود|برمجه|بايثون|جافا|جافاسكريبت|اتش تي ام ال|سي شارب|خوارزمي|داتا بيس)/,
+  /(مين رئيس|الانتخابات|الحكومه|الاخبار السياسيه|وزير)/,
+  /(احسبلي|حل المساله|مساله رياضيات|واجب المدرسه|معادله)/,
+  /(ترجملي نص|لخصلي مقاله|اكتبلي مقال|اكتبلي بحث)/,
+]
+
+function localReply(text: string): string | null {
+  const n = normalizeForMatch(text)
+  if (!n) return null
+  if (GREETING_WORDS.some((word) => n === word || n.startsWith(word + ' '))) {
+    return 'أهلاً 👋 ابعتلي أي تعليق من تعليقات فيديوهاتك وأنا أجهزلك الرد.'
+  }
+  if (THANKS_WORDS.some((word) => n === word || n.startsWith(word + ' '))) {
+    return 'العفو 🙌'
+  }
+  if (ACK_WORDS.some((word) => n === word)) {
+    return 'تمام، مستني التعليق اللي عايز ترد عليه.'
+  }
+  if (OFF_TOPIC_PATTERNS.some((pattern) => pattern.test(n))) {
+    return [
+      'أنا بوت CONTROL، وشغلي حاجة واحدة: تعليقات تيك توك.',
+      'ابعتلي أي تعليق من تعليقاتك وأنا أرد عليه جاهز للنسخ، وكمان /video لباكدج فيديو، /voice لفويس أوفر، و/rules لقواعدك المحفوظة.',
+    ].join('\n')
+  }
+  return null
 }
 
 /* ------------------------------------------------------- وضعا فيديو وصوت */
@@ -788,9 +840,38 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true })
   }
 
+  const planNow = (await readCredit(admin, userId)).plan
+
+  // ردود محلية: تحية أو شكر أو «تمام» أو كلام بره شغل البوت — من غير نداء للموديل.
+  const canned = localReply(text)
+  if (canned) {
+    await sendMessage(chatId, canned)
+    logStep('local_reply', { kind: 'canned' })
+    return json({ ok: true, mode: 'local', charged: 0 })
+  }
+
+  // توليد الصور: متاح في PRO وMAX بس، ولسه مش موصّل لأن الموديل مالوش طبقة مجانية.
+  if (isCommand('/image') || isCommand('/صورة')) {
+    if (isOwner) {
+      await sendMessage(chatId, 'توليد الصور لسه مش متاح: الموديل مالوش طبقة مجانية ومحتاج تفعيل الفاتورة الأول. مش هضغطلك زرار مش شغال.')
+      return json({ ok: true, mode: 'image_unavailable', is_owner: true })
+    }
+    if (planNow === 'basic') {
+      await sendMessage(chatId, 'توليد الصور متاح في خطتي PRO وMAX. خطتك الحالية BASIC — الترقية من صفحة «خطط وترقية» في CONTROL.')
+      return json({ ok: true, mode: 'image_plan_blocked', plan: planNow })
+    }
+    await sendMessage(chatId, 'توليد الصور لسه مش متاح: محتاج تفعيل الفاتورة على مزوّد الصور (مفيش طبقة مجانية للموديل ده). هيتفعّل هنا أول ما يتفعّل الدفع، ومش هتلاقي زرار بيوعد بحاجة مش شغالة.')
+    return json({ ok: true, mode: 'image_unavailable', plan: planNow })
+  }
+
   // وضع الفيديو: /video <موضوع> أو "فيديو: <موضوع>"
   const videoArg = takeCommandArg(text, ['/video', 'فيديو:', 'فيديو：', 'فيديو '])
   if (videoArg !== null) {
+    // باكدج الفيديو في خطة MAX بس (والمالك مستثنى).
+    if (!isOwner && planNow !== 'max') {
+      await sendMessage(chatId, `باكدج الفيديو متاح في خطة MAX. خطتك الحالية ${planNow.toUpperCase()} — الترقية من صفحة «خطط وترقية» في CONTROL.`)
+      return json({ ok: true, mode: 'video_plan_blocked', plan: planNow })
+    }
     const topic = videoArg.slice(0, 400)
     if (!topic) {
       await sendMessage(chatId, 'اكتب الموضوع بعد الأمر. مثال: /video طريقة عمل قهوة مختصة في البيت')
@@ -949,7 +1030,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
     try {
       result = await callGemini(
         buildRepliesPrompt(comment, topic, granted, plan === 'pro'),
-        Math.min(MAX_OUTPUT_TOKENS, Math.max(256, credit.remaining)),
+        Math.min(REPLY_OUTPUT_TOKENS, Math.max(256, credit.remaining)),
       )
     } catch (callError) {
       await admin.rpc('release_reply_quota', { p_user_id: userId, p_count: granted })
