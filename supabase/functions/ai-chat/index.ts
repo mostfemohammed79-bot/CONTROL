@@ -117,14 +117,14 @@ type ErrorCode =
 /** رسالة الحد اليومي: الخطة والحد ونصيب الخطة اللي بعدها (نسخة مطابقة للواجهة). */
 function replyCapMessage(plan: string, cap: number | null): string {
   const planId = (plan || 'basic').toLowerCase()
-  const capText = cap && cap > 0 ? `${cap} رد في اليوم` : 'الحد اليومي'
+  const capText = cap && cap > 0 ? `${cap} طلب في اليوم` : 'الحد اليومي'
   if (planId === 'basic') {
-    return `وصلت لحد الردود النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 300 رد في اليوم، وMAX بتديك 1000 — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة BASIC (${capText}). خطة PRO بتديك 20 طلب في اليوم، وMAX بتديك 30 — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
   if (planId === 'pro') {
-    return `وصلت لحد الردود النهاردة على خطة PRO (${capText}). خطة MAX بتديك 1000 رد في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
+    return `وصلت لحد الطلبات النهاردة على خطة PRO (${capText}). خطة MAX بتديك 30 طلب في اليوم — الترقية من صفحة «خطط وترقية» في CONTROL.`
   }
-  return `وصلت لحد الردود النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
+  return `وصلت لحد الطلبات النهاردة على خطة MAX (${capText}). الحد بيتجدد منتصف الليل UTC.`
 }
 
 type CommentKind = 'praise' | 'insult' | 'question' | 'other'
@@ -582,10 +582,10 @@ Deno.serve(async (request: Request): Promise<Response> => {
           const planId = String(credit.plan ?? 'basic')
           const { data: planRow } = await repliesAdmin
             .from('plans')
-            .select('daily_replies')
+            .select('daily_requests')
             .eq('id', planId)
             .maybeSingle()
-          const cap = Number((planRow as { daily_replies?: number } | null)?.daily_replies ?? 0)
+          const cap = Number((planRow as { daily_requests?: number } | null)?.daily_requests ?? 0)
           return failure(429, 'daily_reply_cap', replyCapMessage(planId, cap), credit)
         }
         logStep('quota_reserve_failed', { error: quotaMessage })
