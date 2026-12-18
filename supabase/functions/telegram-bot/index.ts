@@ -131,7 +131,7 @@ function normalizeArabic(input: string): string {
 const BANNER_URL = 'https://mostfemohammed79-bot.github.io/CONTROL/assets/control-banner.png'
 
 /** كارت الترحيب: صورة واحدة + الكابشن + الأزرار في نفس الرسالة. */
-async function sendWelcomePhoto(chatId: number | string, caption: string, keyboard: InlineKeyboard): Promise<void> {
+async function sendWelcomePhoto(chatId: number | string, caption: string, keyboard: InlineKeyboard): Promise<boolean> {
   const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -141,7 +141,9 @@ async function sendWelcomePhoto(chatId: number | string, caption: string, keyboa
     const body = await response.text()
     logStep('send_photo_failed', { status: response.status, body: body.slice(0, 300) })
     await sendMessage(chatId, caption, false, keyboard)
+    return false
   }
+  return true
 }
 
 type InlineButton = { text: string; callback_data: string }
@@ -492,21 +494,16 @@ function buildVideoPrompt(topic: string): string {
   return [
     'أنت كاتب محتوى محترف لتيك توك بالعامية المصرية، وبتبني باكدج فيديو كامل لصانع محتوى.',
     `الموضوع أو الفكرة: "${topic}"`,
-    'اكتب بالشكل ده بالظبط، وكل قسم في سطر لوحده، بلا مقدمات:',
+    'اكتب بالشكل ده بالظبط، كل قسم في سطر لوحده، بلا مقدمات:',
     'الهوك: جملة أول 3 ثوان توقف التمرير، أقل من 90 حرف.',
     'السكريبت:',
-    'مشهد 1 (0-3 ث): ...',
-    'مشهد 2 (3-10 ث): ...',
-    'مشهد 3 (10-20 ث): ...',
-    'مشهد 4 (20-30 ث): ...',
-    'اكتب من 4 لـ6 مشاهد، كل مشهد فيه اللي بيتقال بالظبط.',
+    'نص متصل بسطور قصيرة زي ما صاحب الحساب هيقوله بالظبط، من غير أي طوابع زمنية ومن غير «مشهد 1» أو أي أرقام مشاهد — سطور النص بس، وبين كل فكرة والتانية سطر فاضي.',
     'النص على الشاشة:',
-    'مشهد 1: ...',
-    'مشهد 2: ...',
-    '(لكل مشهد نص قصير يظهر على الشاشة، أقل من 40 حرف)',
+    'سطور قصيرة تظهر على الشاشة، كل سطر أقل من 40 حرف، من غير ترقيم مشاهد.',
     'الكابشن: سطر أو سطرين جاذبين للوصف.',
     'هاشتاجات: من 5 لـ8 هاشتاجات مناسبة.',
-    'قواعد: اكتب بالعامية المصرية، إلا لو الموضوع نفسه مكتوب بلغة تانية فاكتب بنفس لغة الموضوع.',
+    'قواعد: عامية مصرية، إلا لو الموضوع نفسه مكتوب بلغة تانية فاكتب بنفس لغة الموضوع.',
+    'ممنوع أي طوابع زمنية (زي 0-3 ث) وأي كلمات زي «مشهد» أو «scene» أو ترقيم مشاهد في أي جزء من الرد.',
     'بلا حشو، بلا وعود مبالغ فيها، ومتخترعش أرقام أو ادعاءات.',
   ].join('\n')
 }
@@ -924,8 +921,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
   const isCommandEarly = (name: string) => lowerText === name || lowerText.startsWith(`${name}@`)
 
   if (!text || text === '/start' || text.startsWith('/start@') || isCommandEarly('/menu')) {
-    await sendWelcomePhoto(chatId, WELCOME_CAPTION, mainKeyboard(planNow, isOwner))
-    return json({ ok: true, mode: 'menu', kind: 'photo' })
+    const photoSent = await sendWelcomePhoto(chatId, WELCOME_CAPTION, mainKeyboard(planNow, isOwner))
+    return json({ ok: true, mode: 'menu', kind: photoSent ? 'photo' : 'text_fallback' })
   }
 
   if (lowerText === '/help' || lowerText.startsWith('/help@')) {
