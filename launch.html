@@ -111,6 +111,13 @@
   }
   .cta svg{width:18px;height:18px}
   .fine{margin:7px 0 0;text-align:center;font-size:11.5px;color:var(--muted)}
+  .share-wrap{margin:12px 0 0;display:flex;justify-content:center}
+  .share{display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.045);color:#cfcfe0;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .share svg{width:15px;height:15px;flex:0 0 15px}
+  .share:active{background:rgba(255,255,255,.09)}
+  .share-alt{display:flex;gap:8px}
+  .share-sm{display:inline-flex;align-items:center;padding:8px 16px;border-radius:999px;border:1px solid rgba(37,244,238,.35);background:rgba(37,244,238,.09);color:#bff9f6;font-size:12.5px;font-weight:700;text-decoration:none}
+  .share-sm:active{background:rgba(37,244,238,.16)}
   .fine.ok{color:#bff9f6;font-weight:700;font-size:12.5px}
   .fine.err{color:#ffb4c6;font-weight:700}
   .fine a{color:#bff9f6;text-decoration:underline}
@@ -233,6 +240,16 @@
   <div>
     <button class="cta" id="cta" type="button"><span id="ctaText">احجز مكانك</span></button>
     <p class="fine" id="fine">من غير دفع.</p>
+    <div class="share-wrap">
+      <button class="share" id="shareBtn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+        <span>شارك الصفحة</span>
+      </button>
+      <div class="share-alt" id="shareAlt" hidden>
+        <a class="share-sm" id="shareWa" href="#" target="_blank" rel="noopener">واتساب</a>
+        <a class="share-sm" id="shareTg" href="#" target="_blank" rel="noopener">تيليجرام</a>
+      </div>
+    </div>
   </div>
 
   <section class="board card" aria-label="قائمة الحجز">
@@ -673,6 +690,29 @@
   /* ---------------- wire up ---------------- */
   document.documentElement.setAttribute("data-mode", CONFIG.mode);
   cta.addEventListener("click", reserve);
+
+  /* ---------------- share ---------------- */
+  var SHARE_URL = "https://controlstudio.onrender.com/launch.html";
+  var SHARE_TEXT = "CONTROL — مساعد صنّاع المحتوى على تيك توك. الحجز مفتوح قبل الافتتاح:";
+  var shareBtn = el("shareBtn"), shareAlt = el("shareAlt");
+
+  function shareHrefs() {
+    var full = SHARE_TEXT + " " + SHARE_URL;
+    el("shareWa").href = "https://wa.me/?text=" + encodeURIComponent(full);
+    el("shareTg").href = "https://t.me/share/url?url=" + encodeURIComponent(SHARE_URL) + "&text=" + encodeURIComponent(SHARE_TEXT);
+  }
+
+  shareBtn.addEventListener("click", function () {
+    if (navigator.share) {
+      try {
+        navigator.share({ title: "CONTROL", text: SHARE_TEXT, url: SHARE_URL }).catch(function () {});
+        return;
+      } catch (e) {}
+    }
+    shareHrefs();
+    shareBtn.hidden = true;
+    shareAlt.hidden = false;
+  });
   el("closeSheet").addEventListener("click", function () { overlay.hidden = true; });
   overlay.addEventListener("click", function (e) { if (e.target === overlay) overlay.hidden = true; });
   /* ---------------- sign-in on the page ---------------- */
