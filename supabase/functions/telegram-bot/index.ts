@@ -298,6 +298,31 @@ function buildRepliesPrompt(comment: string, topic: string, count: number, _clas
     .join('\n')
 }
 
+/**
+ * يستخرج نص الرد من رد Interactions API (steps → model_output → content[].text)
+ * مع احتياطي لشكل generateContent (candidates[0].content.parts[].text).
+ * خطوات التفكير (type: 'thought') بتتخطى.
+ */
+function extractText(payload: Record<string, unknown>): string {
+  const steps = payload.steps as Array<Record<string, unknown>> | undefined
+  if (Array.isArray(steps)) {
+    const chunks: string[] = []
+    for (const step of steps) {
+      if (step.type === 'thought') continue
+      const content = step.content as Array<Record<string, unknown>> | undefined
+      if (!Array.isArray(content)) continue
+      for (const part of content) {
+        if (typeof part.text === 'string') chunks.push(part.text)
+      }
+    }
+    if (chunks.length > 0) return chunks.join('').trim()
+  }
+  const candidates = payload.candidates as Array<Record<string, unknown>> | undefined
+  const content = candidates?.[0]?.content as Record<string, unknown> | undefined
+  const parts = (content?.parts ?? []) as Array<Record<string, unknown>>
+  return parts.map((part) => (typeof part.text === 'string' ? part.text : '')).join('').trim()
+}
+
 async function callGemini(prompt: string, maxOutputTokens: number): Promise<{ text: string; tokens: number }> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS)
@@ -831,6 +856,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
         chat_id: cbChatId,
         mode: wanted,
         explained_modes: nextExplained,
+        armed: true,
         updated_at: new Date().toISOString(),
       })
       if (firstTime && MODE_HINT[wanted]) {
@@ -1038,6 +1064,19 @@ Deno.serve(async (request: Request): Promise<Response> => {
   }
 
   // ردود محلية: تحية أو شكر أو «تمام» أو كلام بره شغل البوت — من غير نداء للموديل.
+  // البوابة: مفيش شغل إلا بعد اختيار زرار. أي رسالة من غير اختيار = الأزرار بس، بصفر طلبات.
+  const { data: armedRow } = await admin
+    .from('telegram_state')
+    .select('armed')
+    .eq('chat_id', chatId)
+    .maybeSingle()
+  const armed = Boolean((armedRow as { armed?: boolean } | null)?.armed)
+  if (!armed && !text.startsWith('/')) {
+    await sendWelcomePhoto(chatId, WELCOME_CAPTION, mainKeyboard(planNow, isOwner))
+    logStep('not_armed_menu', { chatId })
+    return json({ ok: true, mode: 'awaiting_choice', charged: 0 })
+  }
+
   const canned = localReply(text)
   if (canned) {
     await sendMessage(chatId, canned)
@@ -1092,11 +1131,13 @@ Deno.serve(async (request: Request): Promise<Response> => {
         await sendMessage(chatId, replyCapMessage(planNow, capV))
         return json({ ok: true, mode: 'request_cap', plan: planNow, cap: capV })
       }
+      await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
       const result = await callGemini(
         buildVideoPrompt(topic),
         Math.min(MAX_OUTPUT_TOKENS, Math.max(256, isOwner ? MAX_OUTPUT_TOKENS : credit.remaining)),
       )
       const nextUsed = await chargeTokens(admin, userId, credit, result.tokens, isOwner)
+      await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
       await sendMessage(chatId, `باكدج فيديو عن: ${topic}`)
       await sendVideoPackage(chatId, result.text)
       logStep('video_ok', { tokens: result.tokens, charged: isOwner ? 0 : result.tokens, is_owner: isOwner, remaining: credit.daily_tokens - nextUsed })
@@ -1139,6 +1180,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
         await sendMessage(chatId, replyCapMessage(planNow, capV))
         return json({ ok: true, mode: 'request_cap', plan: planNow, cap: capV })
       }
+      await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
       const languageCode = lang.languageCode ?? detectLanguageCode(script)
       const { mp3, seconds, sampleRate } = await textToSpeechMp3(script, languageCode)
       const delivered = await sendVoice(chatId, mp3, seconds)
@@ -1146,6 +1188,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
         await sendMessage(chatId, 'تعذّر إرسال الرسالة الصوتية. جرّب نص أقصر.')
         return json({ ok: false, error: 'send_voice_failed', seconds: Number(seconds.toFixed(1)), bytes: mp3.length, languageCode })
       }
+      await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
       const cost = isOwner ? 0 : 600
       const nextUsed = await chargeTokens(admin, userId, credit, cost, isOwner)
       logStep('voice_ok', { seconds: Number(seconds.toFixed(1)), bytes: mp3.length, tokens: cost, is_owner: isOwner, languageCode, sampleRate })
@@ -1242,6 +1285,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const granted = Math.max(1, Number(quota?.granted ?? (isOwner ? 3 : 1)))
     const plan = String(quota?.plan ?? credit.plan)
 
+    // التسلّح بيتاكل بمجرد بدء الطلب، حتى لو الموديل فشل — عشان مايفضلش مفتوح.
+    await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
     let result: { text: string; tokens: number }
     try {
       result = await callGemini(
@@ -1265,6 +1310,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
       const last = i === replies.length - 1
       await sendMessage(chatId, escapeHtml(replies[i]), false, last ? mainKeyboard(planNow, isOwner) : undefined)
     }
+    await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
 
     logStep('ok', { userId, plan, granted, tokens: result.tokens, charged: isOwner ? 0 : result.tokens, is_owner: isOwner, remaining, kind: split.kind, replies })
     return json({ ok: true, path: 'ai', plan, replies, kind: split.kind, tokens: result.tokens, charged: isOwner ? 0 : result.tokens, remaining })
