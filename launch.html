@@ -368,6 +368,8 @@
 
   var phase = null;                    // waiting | open | closed
   var reserved = false, busy = false, loaded = !LIVE;
+  var pendingReserve = false;   // the sheet was opened because the person wanted to reserve
+  var signedInNow = false;      // set only after a successful verify in this sheet
   var gateOpen = !LIVE, gateError = false, ctaReplaced = false;
   var total = LIVE ? null : SAMPLE_TOTAL;
   var rows = LIVE ? [] : SAMPLE;
@@ -618,8 +620,9 @@
   }
 
   function reserveLive() {
+    if (reserved) return;
     var s = session();
-    if (!s) { openSignin(); return; }
+    if (!s) { pendingReserve = true; openSignin(); return; }
     if (busy) return;
     busy = true;
     cta.setAttribute("disabled", "disabled");
@@ -630,6 +633,8 @@
       busy = false;
       var row = (list && list[0]) || {};
       reserved = true;
+      pendingReserve = false;
+      signedInNow = false;
       myRank = row.rank_no || null;
       paintReserved();
       paintBoard();
@@ -646,6 +651,7 @@
       if (code === "email_not_confirmed") { showError("فعّل إيميلك الأول من الرسالة اللي وصلتك، وبعدين احجز."); return; }
       if (code === "account_blocked") { showError("الحساب ده مش متاح للحجز."); return; }
       if (code === "not_authenticated" || (err && (err.status === 401 || err.status === 403))) {
+        pendingReserve = true;
         openSignin();
         fine.textContent = "من غير دفع.";
         return;
@@ -692,6 +698,7 @@
   }
 
   function openSignin() {
+    signedInNow = false;
     el("signinErr1").textContent = "";
     el("signinErr2").textContent = "";
     paintCooldown();
@@ -764,6 +771,7 @@
     btn.disabled = true; btn.textContent = "بنتحقق...";
     authPost("verify", { type: "email", email: pendingEmail, token: code }).then(function (sess) {
       storeSession(sess);
+      signedInNow = true;
       signin.hidden = true;
       reserveLive();
     }).catch(function () {
@@ -796,9 +804,12 @@
 
   el("signinBack").addEventListener("click", function () {
     signin.hidden = true;
-    if (session()) reserveLive();
+    if (pendingReserve && signedInNow && session()) { reserveLive(); return; }
+    signedInNow = false;
   });
-  signin.addEventListener("click", function (e) { if (e.target === signin) signin.hidden = true; });
+  signin.addEventListener("click", function (e) {
+    if (e.target === signin) { signin.hidden = true; signedInNow = false; }
+  });
   var terms = el("terms");
   el("termsOpen").addEventListener("click", function () {
     terms.hidden = false;
