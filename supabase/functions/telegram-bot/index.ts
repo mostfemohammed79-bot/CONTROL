@@ -155,14 +155,17 @@ async function sendMessage(
 
 const MODE_LABEL: Record<string, string> = {
   reply: 'رد على تعليق',
-  video: 'سكريبت فيديو',
+  voice: 'فويس أوفر',
   image: 'صورة',
+  video: 'سكريبت فيديو',
 }
 
 const MENU_TEXT_INTRO = 'اختار من الأزرار اللي تحت، وبعدها ابعت رسالتك على طول.'
 
-function planAllows(plan: string, feature: 'image' | 'video', isOwner: boolean): boolean {
+function planAllows(plan: string, feature: 'voice' | 'image' | 'video', isOwner: boolean): boolean {
   if (isOwner) return true
+  // BASIC: فويس أوفر بس · PRO: + صور · MAX: + فيديو
+  if (feature === 'voice') return true
   if (feature === 'image') return plan === 'pro' || plan === 'max'
   return plan === 'max'
 }
@@ -174,13 +177,16 @@ function mainKeyboard(plan: string, isOwner: boolean): InlineKeyboard {
     inline_keyboard: [
       [
         { text: 'رد على تعليق 💬', callback_data: 'mode:reply' },
-        { text: videoOk ? 'سكريبت فيديو 🎬' : 'سكريبت فيديو 🔒', callback_data: 'mode:video' },
+        { text: 'فويس أوفر 🎙️', callback_data: 'mode:voice' },
       ],
       [
-        { text: imageOk ? 'صورة 🖼️' : 'صورة 🔒', callback_data: 'mode:image' },
-        { text: 'رصيدي 📊', callback_data: 'show:balance' },
+        { text: imageOk ? 'صورة 🖼️' : 'صورة 🔒 (PRO)', callback_data: 'mode:image' },
+        { text: videoOk ? 'سكريبت فيديو 🎬' : 'سكريبت فيديو 🔒 (MAX)', callback_data: 'mode:video' },
       ],
-      [{ text: 'قواعدي 📌', callback_data: 'show:rules' }],
+      [
+        { text: 'رصيدي 📊', callback_data: 'show:balance' },
+        { text: 'قواعدي 📌', callback_data: 'show:rules' },
+      ],
     ],
   }
 }
@@ -727,12 +733,12 @@ Deno.serve(async (request: Request): Promise<Response> => {
       const wanted = data.slice(5)
       if (wanted === 'image' && !planAllows(planCb, 'image', ownerCbFlag)) {
         await answerCallback(cbId, 'الصور في PRO وMAX بس')
-        await sendMessage(cbChatId, 'توليد الصور متاح في خطتي PRO وMAX. خطتك الحالية ' + planCb.toUpperCase() + ' — الترقية من صفحة «خطط وترقية» في CONTROL.', false, mainKeyboard(planCb, ownerCbFlag))
+        await sendMessage(cbChatId, 'الصور في خطة PRO وMAX. خطتك الحالية ' + planCb.toUpperCase() + ' — الترقية من صفحة «خطط وترقية» في CONTROL.', false, mainKeyboard(planCb, ownerCbFlag))
         return json({ ok: true, mode: 'image_plan_blocked', plan: planCb })
       }
       if (wanted === 'video' && !planAllows(planCb, 'video', ownerCbFlag)) {
         await answerCallback(cbId, 'سكريبت الفيديو في MAX بس')
-        await sendMessage(cbChatId, 'سكريبت الفيديو متاح في خطة MAX. خطتك الحالية ' + planCb.toUpperCase() + ' — الترقية من صفحة «خطط وترقية» في CONTROL.', false, mainKeyboard(planCb, ownerCbFlag))
+        await sendMessage(cbChatId, 'سكريبت الفيديو في خطة MAX بس. خطتك الحالية ' + planCb.toUpperCase() + ' — الترقية من صفحة «خطط وترقية» في CONTROL.', false, mainKeyboard(planCb, ownerCbFlag))
         return json({ ok: true, mode: 'video_plan_blocked', plan: planCb })
       }
       if (wanted === 'image') {
@@ -977,7 +983,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (videoArg !== null) {
     // باكدج الفيديو في خطة MAX بس (والمالك مستثنى).
     if (!isOwner && planNow !== 'max') {
-      await sendMessage(chatId, `باكدج الفيديو متاح في خطة MAX. خطتك الحالية ${planNow.toUpperCase()} — الترقية من صفحة «خطط وترقية» في CONTROL.`)
+      await sendMessage(chatId, `سكريبت الفيديو في خطة MAX بس. خطتك الحالية ${planNow.toUpperCase()} — الترقية من صفحة «خطط وترقية» في CONTROL.`)
       return json({ ok: true, mode: 'video_plan_blocked', plan: planNow })
     }
     const topic = videoArg.slice(0, 400)
@@ -1016,7 +1022,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
   }
 
   // وضع الصوت: /voice <نص> أو "صوت: <نص>"
-  const voiceArg = takeCommandArg(text, ['/voice', 'صوت:', 'صوت：', 'صوت '])
+  const voiceArg = takeCommandArg(text, ['/voice', 'صوت:', 'صوت：', 'صوت ']) ?? (activeMode === 'voice' ? text : null)
   if (voiceArg !== null) {
     const rawScript = voiceArg.trim()
     const lang = parseLanguagePrefix(rawScript)
