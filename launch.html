@@ -302,13 +302,32 @@
   </div>
 </div>
 
+<style>
+  #signin input{width:100%;box-sizing:border-box;margin:0 0 10px;padding:12px 14px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#fff;font:inherit;font-size:15px}
+  #signin input:focus{outline:none;border-color:rgba(120,190,255,.7)}
+  #signin .hint{margin:6px 0 10px}
+</style>
 <div class="overlay" id="signin" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="signinTitle">
-    <h2 id="signinTitle">سجّل دخولك الأول</h2>
-    <p>الحجز بيتحسب على حسابك في كنترول، عشان يبقى حجز واحد لكل حساب.</p>
-    <a class="close primary" id="signinGo" href="https://controlstudio.onrender.com" target="_blank" rel="noopener">افتح كنترول</a>
+    <h2 id="signinTitle">سجّل دخولك وكمّل الحجز</h2>
+    <p id="signinIntro">الحجز بيتحسب على حسابك في كنترول، عشان يبقى حجز واحد لكل حساب.</p>
+
+    <div id="signinStepEmail">
+      <input id="signinEmail" type="email" inputmode="email" dir="ltr" placeholder="you@example.com" autocomplete="email" />
+      <button class="close primary" id="signinSend" type="button">ابعت الكود</button>
+      <p class="hint" id="signinErr1"></p>
+    </div>
+
+    <div id="signinStepCode" hidden>
+      <p class="hint" id="signinSentTo"></p>
+      <input id="signinCode" type="text" inputmode="numeric" dir="ltr" maxlength="10" placeholder="12345678" autocomplete="one-time-code" />
+      <button class="close primary" id="signinVerify" type="button">دخول وكمّل الحجز</button>
+      <button class="close" id="signinAgain" type="button">تعديل البريد</button>
+      <p class="hint" id="signinErr2"></p>
+    </div>
+
     <button class="close" id="signinBack" type="button">رجعت، أكمل الحجز</button>
-    <p class="hint">بعد ما تسجّل، ارجع للصفحة دي واضغط احجز تاني.</p>
+    <p class="hint" style="margin-top:10px"><a id="signinApp" href="https://controlstudio.onrender.com" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">مش شغال؟ سجّل من كنترول</a></p>
   </div>
 </div>
 
@@ -590,7 +609,7 @@
 
   function reserveLive() {
     var s = session();
-    if (!s) { signin.hidden = false; el("signinGo").focus(); return; }
+    if (!s) { openSignin(); return; }
     if (busy) return;
     busy = true;
     cta.setAttribute("disabled", "disabled");
@@ -617,8 +636,7 @@
       if (code === "email_not_confirmed") { showError("فعّل إيميلك الأول من الرسالة اللي وصلتك، وبعدين احجز."); return; }
       if (code === "account_blocked") { showError("الحساب ده مش متاح للحجز."); return; }
       if (code === "not_authenticated" || (err && (err.status === 401 || err.status === 403))) {
-        signin.hidden = false;
-        el("signinGo").focus();
+        openSignin();
         fine.textContent = "من غير دفع.";
         return;
       }
@@ -636,12 +654,87 @@
   cta.addEventListener("click", reserve);
   el("closeSheet").addEventListener("click", function () { overlay.hidden = true; });
   overlay.addEventListener("click", function (e) { if (e.target === overlay) overlay.hidden = true; });
+  /* ---------------- sign-in on the page ---------------- */
+  var SB_REF = "ryjuvonipwjyisddqepk";
+  var pendingEmail = "";
+
+  function authPost(path, body) {
+    return fetch(CONFIG.supabaseUrl.replace(/\/+$/, "") + "/auth/v1/" + path, {
+      method: "POST",
+      headers: { "apikey": CONFIG.supabaseAnon, "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.text().then(function (t) {
+        var j = null;
+        try { j = JSON.parse(t); } catch (e) {}
+        if (!r.ok) {
+          var e2 = new Error((j && (j.msg || j.error_description || j.message)) || ("http_" + r.status));
+          e2.status = r.status;
+          throw e2;
+        }
+        return j;
+      });
+    });
+  }
+
+  function storeSession(sess) {
+    try { localStorage.setItem("sb-" + SB_REF + "-auth-token", JSON.stringify(sess)); } catch (e) {}
+  }
+
+  function openSignin() {
+    el("signinErr1").textContent = "";
+    el("signinErr2").textContent = "";
+    if (pendingEmail) { el("signinStepEmail").hidden = true; el("signinStepCode").hidden = false; el("signinCode").focus(); }
+    else { el("signinStepEmail").hidden = false; el("signinStepCode").hidden = true; el("signinEmail").focus(); }
+    signin.hidden = false;
+  }
+
+  el("signinSend").addEventListener("click", function () {
+    var v = (el("signinEmail").value || "").trim();
+    el("signinErr1").textContent = "";
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { el("signinErr1").textContent = "اكتب بريد صحيح."; return; }
+    var btn = el("signinSend");
+    btn.disabled = true; btn.textContent = "بنبعت...";
+    authPost("otp", { email: v, create_user: true }).then(function () {
+      pendingEmail = v;
+      el("signinSentTo").textContent = "بعتنالك كود على " + v;
+      el("signinStepEmail").hidden = true;
+      el("signinStepCode").hidden = false;
+      el("signinCode").focus();
+    }).catch(function (err) {
+      el("signinErr1").textContent = (err && err.status === 429)
+        ? "بعتنالك كود قريب. استنى دقيقة وجرب تاني."
+        : "مقدرناش نبعت الكود. اتأكد من البريد وجرب تاني.";
+    }).then(function () { btn.disabled = false; btn.textContent = "ابعت الكود"; });
+  });
+
+  el("signinVerify").addEventListener("click", function () {
+    var code = (el("signinCode").value || "").replace(/\D/g, "");
+    el("signinErr2").textContent = "";
+    if (code.length < 6) { el("signinErr2").textContent = "اكتب الكود اللي في الرسالة."; return; }
+    var btn = el("signinVerify");
+    btn.disabled = true; btn.textContent = "بنتحقق...";
+    authPost("verify", { type: "email", email: pendingEmail, token: code }).then(function (sess) {
+      storeSession(sess);
+      signin.hidden = true;
+      reserveLive();
+    }).catch(function () {
+      el("signinErr2").textContent = "الكود غلط أو انتهت صلاحيته.";
+    }).then(function () { btn.disabled = false; btn.textContent = "دخول وكمّل الحجز"; });
+  });
+
+  el("signinAgain").addEventListener("click", function () {
+    pendingEmail = "";
+    el("signinStepCode").hidden = true;
+    el("signinStepEmail").hidden = false;
+    el("signinEmail").focus();
+  });
+
   el("signinBack").addEventListener("click", function () {
     signin.hidden = true;
     if (session()) reserveLive();
   });
   signin.addEventListener("click", function (e) { if (e.target === signin) signin.hidden = true; });
-  el("signinGo").setAttribute("href", CONFIG.appUrl);
   var terms = el("terms");
   el("termsOpen").addEventListener("click", function () {
     terms.hidden = false;
