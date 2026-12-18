@@ -106,6 +106,13 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
+  // /favicon.ico مسار جديد بيتطلبه المتصفح بنفسه: بنسيبه للشبكة مباشرة
+  // (مفيش نسخة مخزّنة منه أصلاً، فأي اعتراض من الـ SW بيضيف خطوة بدون فايدة).
+  if (url.pathname === '/favicon.ico') {
+    event.respondWith(fetch(request))
+    return
+  }
+
   // الأيقونات: شبكة أولاً بمهلة قصيرة، والكاش بديل — عشان الشبكة الضعيفة ما تعلّقش الصفحة.
   if (/\.(?:png|svg|ico)$/.test(url.pathname)) {
     event.respondWith(
