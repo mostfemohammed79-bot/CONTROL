@@ -306,6 +306,9 @@
   #signin input{width:100%;box-sizing:border-box;margin:0 0 10px;padding:12px 14px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#fff;font:inherit;font-size:15px}
   #signin input:focus{outline:none;border-color:rgba(120,190,255,.7)}
   #signin .hint{margin:6px 0 10px}
+  .av{width:28px;height:28px;border-radius:50%;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;background:linear-gradient(135deg,#38bdf8,#a78bfa 55%,#f472b6);color:#0b0b10;font-size:12px;font-weight:800;line-height:1;letter-spacing:0}
+  .av img{width:100%;height:100%;object-fit:cover;display:block}
+  .nm{font-size:13px;font-weight:600;color:var(--ink-200,#e6e8ef);direction:ltr;unicode-bidi:isolate}
 </style>
 <div class="overlay" id="signin" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="signinTitle">
@@ -323,6 +326,7 @@
       <input id="signinCode" type="text" inputmode="numeric" dir="ltr" maxlength="10" placeholder="12345678" autocomplete="one-time-code" />
       <button class="close primary" id="signinVerify" type="button">دخول وكمّل الحجز</button>
       <button class="close" id="signinAgain" type="button">تعديل البريد</button>
+      <button class="close" id="signinResend" type="button">إعادة إرسال الكود</button>
       <p class="hint" id="signinErr2"></p>
     </div>
 
@@ -378,6 +382,11 @@
   }
 
   /* ---------------- board ---------------- */
+  function initialOf(name) {
+    var t = String(name || "").replace(/[^\p{L}\p{N}]/gu, "");
+    return (t.charAt(0) || "?").toUpperCase();
+  }
+
   function rowNode(item, mine) {
     var li = document.createElement("li");
     if (mine) li.className = "mine";
@@ -386,6 +395,25 @@
     if (mine) rk.textContent = (item.rank ? "حجزك #" + item.rank : "حجزك");
     else rk.textContent = "حجز #" + item.rank;
     li.appendChild(rk);
+    if (!mine && item.name) {
+      var av = document.createElement("span");
+      av.className = "av";
+      if (item.avatar) {
+        var img = document.createElement("img");
+        img.src = item.avatar;
+        img.alt = "";
+        img.loading = "lazy";
+        img.onerror = function () { av.removeChild(img); av.textContent = initialOf(item.name); };
+        av.appendChild(img);
+      } else {
+        av.textContent = initialOf(item.name);
+      }
+      li.appendChild(av);
+      var nm = document.createElement("span");
+      nm.className = "nm";
+      nm.textContent = item.name;
+      li.appendChild(nm);
+    }
     var sp = document.createElement("span"); sp.className = "sp"; li.appendChild(sp);
     if (!mine && LIVE && myRank && item.rank === myRank) {
       var me = document.createElement("span");
@@ -552,7 +580,7 @@
       total = Number(n) || 0; paintBoard();
     }).catch(function () {});
     rpc("launch_board", { p_limit: CONFIG.boardLimit }).then(function (list) {
-      rows = (list || []).map(function (r) { return { rank: r.rank_no, prize: r.prize }; });
+      rows = (list || []).map(function (r) { return { rank: r.rank_no, prize: r.prize, name: r.display_name || null, avatar: r.avatar_url || null }; });
       loaded = true;
       paintBoard();
     }).catch(function () { loaded = true; paintBoard(); });
@@ -689,10 +717,32 @@
     signin.hidden = false;
   }
 
+  var cooldownTimer = null;
+
+  function startCooldown() {
+    var btn = el("signinSend");
+    var left = 60;
+    btn.disabled = true;
+    btn.textContent = "ابعت تاني بعد " + left + "ث";
+    if (cooldownTimer) clearInterval(cooldownTimer);
+    cooldownTimer = setInterval(function () {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+        btn.disabled = false;
+        btn.textContent = "ابعت الكود";
+        return;
+      }
+      btn.textContent = "ابعت تاني بعد " + left + "ث";
+    }, 1000);
+  }
+
   el("signinSend").addEventListener("click", function () {
     var v = (el("signinEmail").value || "").trim();
     el("signinErr1").textContent = "";
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { el("signinErr1").textContent = "اكتب بريد صحيح."; return; }
+    if (cooldownTimer) return;
     var btn = el("signinSend");
     btn.disabled = true; btn.textContent = "بنبعت...";
     authPost("otp", { email: v, create_user: true }).then(function () {
@@ -701,11 +751,15 @@
       el("signinStepEmail").hidden = true;
       el("signinStepCode").hidden = false;
       el("signinCode").focus();
+      startCooldown();
     }).catch(function (err) {
-      el("signinErr1").textContent = (err && err.status === 429)
-        ? "بعتنالك كود قريب. استنى دقيقة وجرب تاني."
-        : "مقدرناش نبعت الكود. اتأكد من البريد وجرب تاني.";
-    }).then(function () { btn.disabled = false; btn.textContent = "ابعت الكود"; });
+      if (err && err.status === 429) {
+        el("signinErr1").textContent = "بعتنالك كود قريب. استنى شوية وجرب تاني.";
+        startCooldown();
+      } else {
+        el("signinErr1").textContent = "مقدرناش نبعت الكود. اتأكد من البريد وجرب تاني.";
+      }
+    }).then(function () { if (!cooldownTimer) { btn.disabled = false; btn.textContent = "ابعت الكود"; } });
   });
 
   el("signinVerify").addEventListener("click", function () {
@@ -721,6 +775,20 @@
     }).catch(function () {
       el("signinErr2").textContent = "الكود غلط أو انتهت صلاحيته.";
     }).then(function () { btn.disabled = false; btn.textContent = "دخول وكمّل الحجز"; });
+  });
+
+  el("signinResend").addEventListener("click", function () {
+    if (cooldownTimer) return;
+    el("signinErr2").textContent = "";
+    authPost("otp", { email: pendingEmail, create_user: true }).then(function () {
+      el("signinErr2").textContent = "بعتنالك كود جديد.";
+      startCooldown();
+    }).catch(function (err) {
+      el("signinErr2").textContent = (err && err.status === 429)
+        ? "بعتنالك كود قريب. استنى شوية."
+        : "مقدرناش نبعت الكود دلوقتي.";
+      if (err && err.status === 429) startCooldown();
+    });
   });
 
   el("signinAgain").addEventListener("click", function () {
