@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="robots" content="noindex" />
 <meta name="theme-color" content="#0b0b10" />
+<script src="/i18n.js"></script>
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 192x192" />
@@ -51,11 +52,12 @@
   }
   .wrap{width:100%;max-width:540px;position:relative;z-index:1;display:flex;flex-direction:column;gap:10px}
 
-  header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 2px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:2px 2px}
   .brand{display:flex;align-items:center;gap:8px}
   .brand svg{width:30px;height:30px;display:block}
   .brand .name{font-weight:800;letter-spacing:.14em;font-size:13.5px;color:#fff}
   .brand .ar{font-size:11px;color:var(--muted)}
+  .hright{display:flex;align-items:center;gap:7px;margin-inline-start:auto}
   .pill{
     display:inline-flex;align-items:center;gap:6px;
     font-size:11.5px;font-weight:600;color:#dffcfb;
@@ -207,7 +209,7 @@
       </svg>
       <span class="name">CONTROL</span><span class="ar">كنترول</span>
     </div>
-    <span class="pill"><span class="dot"></span><span id="pillText">إطلاق الأحد</span></span>
+    <div class="hright"><span class="pill"><span class="dot"></span><span id="pillText">إطلاق الأحد</span></span><span data-i18n-slot></span></div>
   </header>
 
   <div class="hero">
@@ -508,25 +510,25 @@
     phase = p;
     if (p === "waiting") {
       el("pillText").textContent = "الحجز يفتح 11:00";
-      el("headline").innerHTML = 'كنترول <span class="grad">بيفتح</span> الأحد';
+      el("headline").innerHTML = T('كنترول <span class="grad">بيفتح</span> الأحد');
       el("sub").textContent = "الحجز يفتح النهاردة 11:00 بالليل بتوقيت القاهرة. أول واحد يحجز ياخد MAX، والتاني PRO.";
       el("timerLabel").textContent = "فاضل على الافتتاح";
-      el("timerFoot").innerHTML = "الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة · الحجز يفتح <b>11:00</b> بالليل";
+      el("timerFoot").innerHTML = T("الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة · الحجز يفتح <b>11:00</b> بالليل");
       el("timerHead").hidden = false;
       el("timer").hidden = false;
       el("liveNote").hidden = true;
     } else if (p === "open") {
       el("pillText").textContent = "الحجز شغال";
-      el("headline").innerHTML = 'كنترول <span class="grad">بيفتح</span> الأحد';
+      el("headline").innerHTML = T('كنترول <span class="grad">بيفتح</span> الأحد');
       el("sub").textContent = "الحجز شغال لحد الافتتاح. أول واحد يحجز ياخد MAX، والتاني PRO.";
       el("timerLabel").textContent = "فاضل على الافتتاح";
-      el("timerFoot").innerHTML = "الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة";
+      el("timerFoot").innerHTML = T("الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة");
       el("timerHead").hidden = false;
       el("timer").hidden = false;
       el("liveNote").hidden = true;
     } else {
       el("pillText").textContent = "اتفتح";
-      el("headline").innerHTML = 'كنترول <span class="grad">اتفتح</span>';
+      el("headline").innerHTML = T('كنترول <span class="grad">اتفتح</span>');
       el("sub").textContent = "الحجز قفل. دي القائمة النهائية للحجز.";
       el("timerHead").hidden = true;
       el("timer").hidden = true;
@@ -871,6 +873,15 @@
   terms.addEventListener("click", function (e) { if (e.target === terms) terms.hidden = true; });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { overlay.hidden = true; signin.hidden = true; terms.hidden = true; }
+  });
+
+  // when the visitor changes language, rebuild the strings this page writes in JS
+  document.addEventListener("control:lang", function () {
+    var p = phase; phase = null; if (p) setPhase(p);
+    paintBoard();
+    if (!ctaReplaced) {
+      if (reserved) { cta.classList.remove("done"); paintReserved(); } else paintIdleButton();
+    }
   });
 
   if (!LIVE) {
