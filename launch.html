@@ -216,7 +216,7 @@
   </div>
 
   <section class="card" aria-label="العد التنازلي">
-    <div class="timer-head">
+    <div class="timer-head" id="timerHead">
       <span class="label" id="timerLabel">فاضل على الإطلاق</span>
     </div>
     <div class="timer" id="timer" role="timer" aria-live="off">
@@ -512,6 +512,7 @@
       el("sub").textContent = "الحجز يفتح النهاردة 11:00 بالليل بتوقيت القاهرة. أول واحد يحجز ياخد MAX، والتاني PRO.";
       el("timerLabel").textContent = "فاضل على الافتتاح";
       el("timerFoot").innerHTML = "الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة · الحجز يفتح <b>11:00</b> بالليل";
+      el("timerHead").hidden = false;
       el("timer").hidden = false;
       el("liveNote").hidden = true;
     } else if (p === "open") {
@@ -520,12 +521,14 @@
       el("sub").textContent = "الحجز شغال لحد الافتتاح. أول واحد يحجز ياخد MAX، والتاني PRO.";
       el("timerLabel").textContent = "فاضل على الافتتاح";
       el("timerFoot").innerHTML = "الافتتاح <b>11:00</b> صباح الأحد بتوقيت القاهرة";
+      el("timerHead").hidden = false;
       el("timer").hidden = false;
       el("liveNote").hidden = true;
     } else {
       el("pillText").textContent = "اتفتح";
       el("headline").innerHTML = 'كنترول <span class="grad">اتفتح</span>';
       el("sub").textContent = "الحجز قفل. دي القائمة النهائية للحجز.";
+      el("timerHead").hidden = true;
       el("timer").hidden = true;
       el("timerFoot").hidden = true;
       el("liveNote").hidden = false;
