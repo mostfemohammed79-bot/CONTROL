@@ -33,6 +33,8 @@ const GEMINI_MODEL = Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.1-flash-lite'
 const GEMINI_THINKING_LEVEL = Deno.env.get('GEMINI_THINKING_LEVEL') ?? 'minimal'
 const GEMINI_API_VERSION = Deno.env.get('GEMINI_API_VERSION') ?? 'v1beta'
 const TTS_MODEL = Deno.env.get('GEMINI_TTS_MODEL') ?? 'gemini-3.8-flash-tts'
+// صوت الفويس أوفر. Kore صوت بنت؛ يتغيّر من سر الدالة (GEMINI_TTS_VOICE) من غير تعديل كود.
+const TTS_VOICE = Deno.env.get('GEMINI_TTS_VOICE') ?? 'Kore'
 
 const MAX_COMMENT_CHARS = 1500
 const MAX_TOPIC_CHARS = 200
@@ -172,6 +174,19 @@ async function sendMessage(
     return false
   }
   return true
+}
+
+/** إشعار «بيسجّل صوت» في الشات — بيظهر طول ما الصوت بيتجهّز. */
+async function sendChatAction(chatId: number | string, action: string): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, action }),
+    })
+  } catch (error) {
+    logStep('chat_action_failed', { error: error instanceof Error ? error.message : String(error) })
+  }
 }
 
 /* ------------------------------------------------------- عدّ عربي سليم */
@@ -612,7 +627,7 @@ async function textToSpeechMp3(
           responseModalities: ['AUDIO'],
           speechConfig: {
             ...(languageCode ? { languageCode } : {}),
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } },
           },
         },
       }),
@@ -1083,8 +1098,14 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true })
   }
 
+  // وضع الشات الحالي: رد / فويس / سكريبت. بنقراه بدري عشان التحية الجاهزة متبلعش طلب فويس.
+  const { data: modeRow } = await admin.from('telegram_state').select('mode').eq('chat_id', chatId).maybeSingle()
+  const activeMode = (modeRow as { mode?: string } | null)?.mode ?? 'reply'
+
   // ردود محلية: تحية أو شكر أو «تمام» أو كلام بره شغل البوت — من غير نداء للموديل.
-  const canned = localReply(text)
+  // مش بتشتغل في وضع الفويس أو السكريبت: هناك النص اللي بيتبعت هو الطلب نفسه،
+  // فـ«أهلاً» في وضع الفويس معناها فويس بكلمة أهلاً، مش رد جاهز.
+  const canned = activeMode === 'voice' || activeMode === 'video' ? null : localReply(text)
   if (canned) {
     await sendMessage(chatId, canned)
     logStep('local_reply', { kind: 'canned' })
@@ -1105,8 +1126,6 @@ Deno.serve(async (request: Request): Promise<Response> => {
     return json({ ok: true, mode: 'image_unavailable', plan: planNow })
   }
 
-  const { data: modeRow } = await admin.from('telegram_state').select('mode').eq('chat_id', chatId).maybeSingle()
-  const activeMode = (modeRow as { mode?: string } | null)?.mode ?? 'reply'
   if (activeMode === 'image' && !text.startsWith('/')) {
     await sendMessage(chatId, 'توليد الصور لسه مش متاح لحد ما تتفعّل الفاتورة على مزوّد الصور. اختار «رد على تعليق» من الأزرار وأنا أرد على تعليقاتك.', false, mainKeyboard(planNow, isOwner))
     return json({ ok: true, mode: 'image_unavailable' })
@@ -1213,6 +1232,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
         return json({ ok: true, mode: 'request_cap', plan: planNow, cap: capV })
       }
       await admin.from('telegram_state').update({ armed: false }).eq('chat_id', chatId)
+      await sendChatAction(chatId, 'record_voice')
       const languageCode = lang.languageCode ?? detectLanguageCode(script)
       const { mp3, seconds, sampleRate } = await textToSpeechMp3(script, languageCode)
       const delivered = await sendVoice(chatId, mp3, seconds)
