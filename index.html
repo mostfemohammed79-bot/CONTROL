@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-i18n-app>
   <head>
   <script>
     /* launch gate: root -> /launch.html until Sunday 11:00 Cairo, signed-in users and ?app=1 skip */
@@ -91,6 +91,26 @@
     </noscript>
     <!-- هيكل أولي بسيط: بيترسم قبل ما ملف التطبيق ينزل ويتنفذ، فالشاشة مش فاضية. -->
     <style>html,body{color:#e8e8f0;background:#0b0b10;margin:0}#boot{text-align:center;flex-direction:column;justify-content:center;align-items:center;gap:14px;padding:24px;font-family:system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Noto Sans,Ubuntu,Cantarell,Helvetica Neue,Tahoma,sans-serif;display:flex;position:fixed;inset:0}#boot .b-mark{color:#0b0b10;letter-spacing:.5px;background:linear-gradient(135deg,#22d3ee,#a855f7);border-radius:16px;justify-content:center;align-items:center;width:52px;height:52px;font-size:13px;font-weight:800;display:flex}#boot .b-title{color:#e8e8f0;font-size:15px;font-weight:700}#boot .b-sub{color:#9a9ab0;font-size:12px}#boot .b-spin{border:2px solid #ffffff2e;border-top-color:#22d3ee;border-radius:50%;width:16px;height:16px;animation:.8s linear infinite b-spin}@keyframes b-spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){#boot .b-spin{animation:none}}</style>
+  <script>
+    /* روابط قديمة بالشكل #/tiktok كانت بتفضل واقفة في نفس الصفحة لأن الراوتر بيمشي على المسار
+       مش على الهاش. الهاندلر ده بيحوّل أي ضغطة على لينك من النوع ده لتنقّل حقيقي جوه التطبيق. */
+    (function () {
+      document.addEventListener('click', function (e) {
+        var t = e.target;
+        var a = t && t.closest ? t.closest('a[href^="#/"]') : null;
+        if (!a) return;
+        var path = (a.getAttribute('href') || '').slice(1);
+        if (path.charAt(0) !== '/') return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { history.pushState({}, '', path); } catch (err) { return; }
+        var ev;
+        try { ev = new PopStateEvent('popstate', { state: history.state }); }
+        catch (err2) { ev = document.createEvent('Event'); ev.initEvent('popstate', true, true); }
+        window.dispatchEvent(ev);
+      }, true);
+    })();
+  </script>
     <script src="/i18n.js"></script>
     <script type="module" crossorigin src="/assets/index-9J6BfTwW.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-BdO9z0WA.css">

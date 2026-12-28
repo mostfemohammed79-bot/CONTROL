@@ -20,6 +20,11 @@
   var ATTRS = ["placeholder", "aria-label", "title", "alt"];
   var STORE_KEY = "control_lang";
 
+  /* وضع التطبيق (index.html): واجهة التطبيق عربي بس. الطبقة دي بتترجم صفحات الموقع العامة،
+     وواجهة التطبيق مفيهاش قاموس، فالتبديل كان بيسيب كل حاجة عربي. في الوضع ده بنقفل التبديل
+     وبنثبّت العربية والاتجاه من اليمين. */
+  var APP_MODE = document.documentElement.hasAttribute("data-i18n-app");
+
   var lang = "ar";
   var textOrig = new WeakMap();
   var attrOrig = new WeakMap();
@@ -277,6 +282,10 @@
 
   /* ---------- boot ---------- */
   function boot() {
+    if (APP_MODE) {
+      setHtmlLang("ar");
+      return;
+    }
     try {
       var q = new URLSearchParams(location.search).get("lang");
       if (q && SUPPORTED.indexOf(q) >= 0) {
@@ -292,7 +301,7 @@
     try { document.dispatchEvent(new CustomEvent("control:lang", { detail: { lang: lang } })); } catch (e) {}
   }
 
-  lang = stored() || detect();
+  lang = APP_MODE ? "ar" : (stored() || detect());
   setHtmlLang(lang);
 
   window.T = function (src) {
